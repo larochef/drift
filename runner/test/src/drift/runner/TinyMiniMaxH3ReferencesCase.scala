@@ -249,7 +249,7 @@ object TinyMiniMaxH3ReferencesCase {
         )
         val Seq(clip, image, still) = drawn.map(uploaded(ops, _, c.videoWidth))
         val Seq(clipSound, sound) = (0 until 2).map(i =>
-          uploaded(ops, golden(s"sound_$i").decode(), c.audioWidth)
+          uploaded(ops, golden(s"sound_$i").decode(), c.audioWidth.get)
         )
         val rows = Seq(
           MiniMaxH3ConditionRows(Some(clip), Some(clipSound)),
@@ -258,7 +258,7 @@ object TinyMiniMaxH3ReferencesCase {
           MiniMaxH3ConditionRows(Some(still), None)
         )
         val video = uploaded(ops, videoRows, c.videoWidth)
-        val audio = uploaded(ops, audioRows, c.audioWidth)
+        val audio = uploaded(ops, audioRows, c.audioWidth.get)
         val (videoOut, audioOut) = (
           ops.allocate(DType.F32, video.shape),
           ops.allocate(DType.F32, audio.shape)
@@ -318,7 +318,8 @@ object TinyMiniMaxH3ReferencesCase {
           None
         )
         val video = uploaded(ops, golden("video_rows").decode(), c.videoWidth)
-        val audio = uploaded(ops, golden("audio_rows").decode(), c.audioWidth)
+        val audio =
+          uploaded(ops, golden("audio_rows").decode(), c.audioWidth.get)
         val Seq(videoTime, audioTime) = golden("timesteps").decode().toSeq
         val controlFrames = images(golden("control_frames").decode(), 72, 40)
         val masks = images(

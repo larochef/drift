@@ -41,6 +41,11 @@ only** — in a project, beside the picker, with **Stop session**.
   open it for the whole of it (it stays open while the reply streams). Its
   Markdown is formatted as it comes, and so is the reply's.
 - Under each reply: how many tokens it read and wrote, and how fast.
+- **Thinking**, beside the file input, for a model that lets you set how hard
+  it thinks (Qwen 4: off, low, high, xhigh): pick a level and it applies to
+  your next messages; "model default" leaves it to the model (high, for
+  Qwen 4). Lower levels answer sooner; on a long back-and-forth they may need
+  more rounds.
 - The **context meter** shows how full the model's memory is. Past 75 % it
   warns you; at 100 % sending is refused until you compact or restart.
 

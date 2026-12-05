@@ -28,15 +28,25 @@ whole set: drift downloads, weighs and checks the shards with it.
 - Launching passes the index path to sd-cpp as any model file.
 - Seeded: `sensenova-u1.5-8b-mot-bf16`, SenseNova U1.5's official repository
   (8 shards, 32.7 GiB), beside the community `Q5_K_M` GGUF.
+- **Split GGUFs** (`gguf-split`'s `<name>-00001-of-0000N.gguf`) are the same
+  for drift: the model is named by its first file, which llama.cpp and the
+  runner load with the others beside it. A HuggingFace or ModelScope model
+  on a first file downloads every file of the split into the same place; it
+  is cached only when all are readable, weighs them all, and they all count
+  as its own. The HuggingFace browser does not offer the later files as
+  models. Seeded: Qwen 4 35B-A3B's UD-Q4_K_XL (two files).
 
 ## Shape
 
 - `ShardedSafetensors.isIndex(filename)` (`shared/.../Api.scala`);
   `HuggingFaceFileInfo.blobId`.
 - `backend/.../cache/SafetensorsIndex.scala`: `shardNames(index)` and
-  `completeShards(index)`, used by `ModelCache.resolve` (presence and size, for
-  HuggingFace candidates and `Local` paths alike) and
-  `CacheInventory.referenceIndex`.
+  `completeShards(index)`; `ModelParts.complete` adds a split GGUF's files,
+  used by `ModelCache.resolve` (presence and size, for HuggingFace candidates
+  and `Local` paths alike) and `CacheInventory.referenceIndex`.
+- `SplitGguf.parts` / `isLaterPart` (`shared/.../Models.scala`);
+  `HuggingFaceDownloads.downloadSplitGguf` and `ModelScopeDownloads.download`
+  reuse `fetchShards`.
 - `HuggingFaceDownloads.downloadSharded` / `fetchShards`;
   `downloadIntoSharedCache` takes the blob name and an optional sha256.
 

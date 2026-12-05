@@ -4,7 +4,16 @@ import java.net.{InetAddress, InetSocketAddress}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.DurationInt
 
+import com.github.plokhotnyuk.jsoniter_scala.core.{
+  readFromString,
+  writeToString
+}
 import com.sun.net.httpserver.HttpServer
+import drift.shared.{
+  ImageGenerationParameters,
+  SessionCapabilities,
+  VaeTilingParameters
+}
 import utest.*
 
 /** How a job is followed (`NativeJobClient.follow`): one policy, whoever
@@ -97,6 +106,50 @@ object NativeJobClientTests extends TestSuite {
         )(_ => ())
       )
       assert(gone == Right(None))
+    }
+
+    test("a capabilities document whose unset defaults are null decodes") {
+      val body = new String(
+        getClass
+          .getResourceAsStream("/sd-server/capabilities-master-1149.json")
+          .readAllBytes(),
+        "UTF-8"
+      )
+      val capabilities = readFromString[SessionCapabilities](
+        NativeJobClient.withoutNulls(body)
+      )
+      val defaults = capabilities.defaultsByMode("img_gen")
+      assert(
+        defaults.width == 2048,
+        defaults.sampleParams.sampleSteps == 6,
+        defaults.sampleParams.guidance.txtCfg == 1.0,
+        defaults.clipSkip == -1,
+        defaults.seed == -1L,
+        capabilities.featuresByMode("img_gen")("ref_images")
+      )
+    }
+
+    test("VAE tiling travels as sd-server names it") {
+      val written = writeToString(
+        ImageGenerationParameters(
+          prompt = "",
+          vaeTilingParams = Some(
+            VaeTilingParameters(
+              enabled = true,
+              tileSizeW = 40,
+              tileSizeH = 24,
+              relSizeW = 2.0,
+              relSizeH = 3.0
+            )
+          )
+        )
+      )
+      assert(
+        written.contains("\"tile_size_w\":40"),
+        written.contains("\"tile_size_h\":24"),
+        written.contains("\"rel_size_w\":2.0"),
+        written.contains("\"rel_size_h\":3.0")
+      )
     }
   }
 }

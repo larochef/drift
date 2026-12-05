@@ -68,7 +68,7 @@ object TinyMiniMaxH3Case {
             golden("video_rows").decode()
           )
           val audio = ops.fromFloats(
-            Shape.of(laid.audioRows, c.audioWidth),
+            Shape.of(laid.audioRows, c.audioWidth.get),
             golden("audio_rows").decode()
           )
           val (videoOut, audioOut) = (
@@ -130,7 +130,7 @@ object TinyMiniMaxH3Case {
           golden("video_rows").decode()
         )
         val audio = ops.fromFloats(
-          Shape.of(laid.audioRows, c.audioWidth),
+          Shape.of(laid.audioRows, c.audioWidth.get),
           golden("audio_rows").decode()
         )
         val (videoOut, audioOut) = (
@@ -310,7 +310,7 @@ object TinyMiniMaxH3Case {
             )
           val audio =
             ops.fromFloats(
-              Shape.of(layout.audioRows, c.audioWidth),
+              Shape.of(layout.audioRows, c.audioWidth.get),
               golden("audio_rows").decode()
             )
           val (videoOut, audioOut) =
@@ -404,7 +404,7 @@ object TinyMiniMaxH3Case {
             )
           val audio =
             ops.fromFloats(
-              Shape.of(layout.audioRows, c.audioWidth),
+              Shape.of(layout.audioRows, c.audioWidth.get),
               golden("audio_rows").decode()
             )
           val (videoOut, audioOut) =

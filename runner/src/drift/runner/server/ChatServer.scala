@@ -11,6 +11,7 @@ import sttp.model.StatusCode
 import sttp.shared.Identity
 import sttp.tapir.*
 import sttp.tapir.server.ServerEndpoint
+import sttp.tapir.server.netty.NettyConfig
 import sttp.tapir.server.netty.sync.{NettySyncServer, OxStreams}
 
 /** llama-server's HTTP API over a `ChatEngine`: `/health` (503 while the model
@@ -79,7 +80,10 @@ final class ChatServer(options: ServerOptions, load: () => ChatEngine) {
             ujson.Obj("n_ctx" -> options.context),
           "modalities" -> ujson.Obj("vision" -> options.visionModel.isDefined),
           "model_path" -> options.model.toString,
-          "build_info" -> Main.Version
+          "build_info" -> Main.Version,
+          // once loaded, as llama-server always has it
+          "chat_template" -> engine
+            .fold[ujson.Value](ujson.Null)(e => ujson.Str(e.chatTemplate))
         )
       )
     },
@@ -144,7 +148,12 @@ final class ChatServer(options: ServerOptions, load: () => ChatEngine) {
     * it is in. Returns once the port is bound; the scope keeps both.
     */
   def start()(using Ox): Unit = {
-    NettySyncServer()
+    // An answer takes as long as the model needs, as llama-server's does: a
+    // long prompt's prefill alone outlasts Netty's default 20 s, and a
+    // streamed one is silent until its first token.
+    NettySyncServer(
+      NettyConfig.default.copy(requestTimeout = None, idleTimeout = None)
+    )
       .addEndpoints(endpoints)
       .host(options.host)
       .port(options.port)
@@ -162,7 +171,12 @@ final class ChatServer(options: ServerOptions, load: () => ChatEngine) {
 
   private def completion(text: String, engine: ChatEngine): Reply = {
     val body = ujson.read(text)
-    OpenAi.request(body, engine.context, engine.sees) match {
+    OpenAi.request(
+      body,
+      engine.context,
+      engine.sees,
+      engine.samplingDefaults
+    ) match {
       case Left(problem)  => replied(400, OpenAi.error(400, problem))
       case Right(request) =>
         val id = s"chatcmpl-${java.util.UUID.randomUUID().toString.take(12)}"
@@ -198,8 +212,19 @@ final class ChatServer(options: ServerOptions, load: () => ChatEngine) {
               }
               listener.send("data: [DONE]\n\n")
             } catch {
-              case error: IllegalArgumentException =>
-                listener.event(OpenAi.error(400, error.getMessage))
+              // the stream is open: the failure is its last event, and the log's
+              case NonFatal(error) =>
+                System.err.println(s"/v1/chat/completions: $error")
+                val code = error match {
+                  case _: IllegalArgumentException => 400
+                  case _                           => 500
+                }
+                listener.event(
+                  OpenAi.error(
+                    code,
+                    Option(error.getMessage).getOrElse(error.toString)
+                  )
+                )
             }
           }
           (StatusCode.Ok, "text/event-stream", events)

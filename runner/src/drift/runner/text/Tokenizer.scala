@@ -204,19 +204,19 @@ final class Tokenizer(
 
   /** Decodes one token at a time for streaming: text is released only once its
     * UTF-8 sequence is complete, so a character split over tokens is never
-    * shown in halves.
+    * shown in halves. The `hidden` tokens give no text.
     */
-  def streamingDecoder(skipSpecial: Boolean): StreamingDecoder =
-    new StreamingDecoder(this, skipSpecial)
+  def streamingDecoder(hidden: Int => Boolean): StreamingDecoder =
+    new StreamingDecoder(this, hidden)
 }
 
-final class StreamingDecoder(tokenizer: Tokenizer, skipSpecial: Boolean) {
+final class StreamingDecoder(tokenizer: Tokenizer, hidden: Int => Boolean) {
 
   private val pending = new ByteArrayOutputStream()
 
   /** The text completed by `id`, possibly empty. */
   def next(id: Int): String =
-    if (skipSpecial && tokenizer.specialIds(id)) ""
+    if (hidden(id)) ""
     else {
       pending.writeBytes(tokenizer.bytesOf(id))
       val bytes = pending.toByteArray

@@ -84,6 +84,7 @@ object TokenizerTests extends TestSuite {
     }
     test("Qwen 3.6") { againstReference("Qwen/Qwen3.6-35B-A3B") }
     test("Qwen 3.8 Flash Next") { againstReference("Qwen/Qwen3.8-Flash-Next") }
+    test("Qwen 4") { againstReference("Qwen/Qwen4-35B-A3B") }
     test("Gemma 4") { againstReference("google/gemma-4-26b-a4b-it") }
     test("UMT5, Unigram (Wan's text encoder)") {
       val path = TokenizerFiles.json("google/umt5-xxl")
@@ -183,7 +184,7 @@ object TokenizerTests extends TestSuite {
       loaded.values.foreach { tokenizer =>
         texts.take(60).foreach { text =>
           val ids = tokenizer.encode(text, addSpecial = false)
-          val decoder = tokenizer.streamingDecoder(skipSpecial = false)
+          val decoder = tokenizer.streamingDecoder(_ => false)
           val pieces = ids.map(decoder.next) :+ decoder.finish()
           assert(
             pieces

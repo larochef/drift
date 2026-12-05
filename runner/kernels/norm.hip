@@ -116,6 +116,68 @@ extern "C" __global__ void gated_rms_norm_f32(const float* x, const float* weigh
 
 // The index of the largest of `count` values, the first among equals: one
 // block of 1024 threads, into index[0].
+// argmax_f32 over a long row (an output head's logits) in slices, one
+// workgroup each: each keeps its slice's largest (the smallest index among
+// equals) in `partial` ([value bits, index] per workgroup), and the last to
+// finish (`finished` counts them, left at 0) picks among them, as argmax_f32
+// would.
+extern "C" __global__ void __launch_bounds__(1024)
+    argmax_f32_slices(const float* values, int* index, int count, int* partial, unsigned* finished) {
+  __shared__ float best_values[32];
+  __shared__ int best_indices[32];
+  __shared__ bool last;
+  auto better = [](float value, int at, float than, int than_at) {
+    return value > than || (value == than && at < than_at);
+  };
+  const int per = (count + gridDim.x - 1) / gridDim.x, begin = blockIdx.x * per, end = min(count, begin + per);
+  float best = -INFINITY;
+  int best_index = 0x7FFFFFFF;
+  for (int i = begin + threadIdx.x; i < end; i += blockDim.x)
+    if (values[i] > best) {
+      best = values[i];
+      best_index = i;
+    }
+  for (int offset = warpSize / 2; offset > 0; offset /= 2) {
+    const float other = __shfl_xor(best, offset);
+    const int other_index = __shfl_xor(best_index, offset);
+    if (better(other, other_index, best, best_index)) {
+      best = other;
+      best_index = other_index;
+    }
+  }
+  if (threadIdx.x % warpSize == 0) {
+    best_values[threadIdx.x / warpSize] = best;
+    best_indices[threadIdx.x / warpSize] = best_index;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (int w = 1; w < blockDim.x / warpSize; ++w)
+      if (better(best_values[w], best_indices[w], best, best_index)) {
+        best = best_values[w];
+        best_index = best_indices[w];
+      }
+    partial[2 * blockIdx.x] = __float_as_int(best);
+    partial[2 * blockIdx.x + 1] = best_index;
+    __threadfence();
+    last = atomicAdd(finished, 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!last || threadIdx.x != 0) return;
+  __threadfence();
+  best = -INFINITY;
+  best_index = 0x7FFFFFFF;
+  for (unsigned b = 0; b < gridDim.x; ++b) {
+    const float value = __int_as_float(__hip_atomic_load(partial + 2 * b, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+    const int at = __hip_atomic_load(partial + 2 * b + 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+    if (better(value, at, best, best_index)) {
+      best = value;
+      best_index = at;
+    }
+  }
+  *index = best_index;
+  *finished = 0;
+}
+
 extern "C" __global__ void argmax_f32(const float* values, int* index, int count) {
   __shared__ float best_values[32];
   __shared__ int best_indices[32];

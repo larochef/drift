@@ -55,20 +55,22 @@ private[ops] trait HipExperts extends HipLinear {
       router.dtype == DType.F32 && n <= SplitMaximumRows && k % 4 == 0 &&
       m <= MaxMatVecRows
     )
-      launch(
-        kernel(matvecKernels, "matvec_rows_f32_route"),
-        (n + 3) / 4, // F32_ROWS rows a workgroup
-        256,
-        Pointer(pointer(router)),
-        Pointer(pointer(x)),
-        Pointer(pointer(logits)),
-        I32(n.toInt),
-        I32(k.toInt),
-        I32(m.toInt),
-        Pointer(pointer(ids)),
-        Pointer(pointer(weights)),
-        I32(used),
-        Pointer(pointer(finishedRouters))
+      keepingQuantized(
+        launch(
+          kernel(matvecKernels, "matvec_rows_f32_route"),
+          (n + 3) / 4, // F32_ROWS rows a workgroup
+          256,
+          Pointer(pointer(router)),
+          Pointer(pointer(x)),
+          Pointer(pointer(logits)),
+          I32(n.toInt),
+          I32(k.toInt),
+          I32(m.toInt),
+          Pointer(pointer(ids)),
+          Pointer(pointer(weights)),
+          I32(used),
+          Pointer(pointer(finishedRouters))
+        )
       )
     else super.routeLinear(x, router, logits, ids, weights)
   }
@@ -114,7 +116,34 @@ private[ops] trait HipExperts extends HipLinear {
         I32(maxBatches),
         I32(group)
       )
-    } else if (direct(weight.dtype, k) && n % (directGroup * 2) == 0)
+    } else if (
+      expertsInt8(weight.dtype, k) && n % (directGroup * 2) == 0 &&
+      x.shape.dimensions.head <= GroupedExpertsMinimumSlots
+    ) {
+      val rows = x.shape.dimensions.head
+      val (xq, xd, xs) =
+        quantizedInput(x, rows, k).getOrElse(quantize(x, rows.toInt, k))
+      launch(
+        kernel(
+          matvecKernels,
+          s"matvec_experts_direct_int8_${weight.dtype.name.toLowerCase}"
+        ),
+        (slots.toLong * n / (directGroup * 2) + 7) / 8,
+        256,
+        Pointer(pointer(weight)),
+        I64(weight.dtype.byteSize(n.toLong * k)),
+        Pointer(pointer(ids)),
+        Pointer(xq),
+        Pointer(xd),
+        Pointer(xs),
+        I32(divisor),
+        Pointer(pointer(out)),
+        I32(n),
+        I32(k),
+        I32(slots),
+        I32(directGroup)
+      )
+    } else if (directExperts(weight.dtype, k) && n % (directGroup * 2) == 0)
       launch(
         kernel(
           matvecKernels,
@@ -171,13 +200,35 @@ private[ops] trait HipExperts extends HipLinear {
     * their order, and batches of up to 8 slots of one expert, room for as many
     * batches as there can be.
     */
-  /** A prompt's ROCmFP4 experts on the matrix units (`matvec.hip`'s
-    * `experts_matrix`): slots grouped by expert in batches of 16, tiles of 16
-    * rows.
+  /** K-quant and Q8_0 experts over int8 x (`matvec.hip`'s `direct_int8`), as
+    * llama.cpp's MMVQ multiplies them: a few v_dot4 per lane where float x
+    * takes a conversion and an FMA per weight.
+    */
+  private def expertsInt8(dtype: DType, k: Int): Boolean =
+    Set(KQuants.Q4_K, KQuants.Q5_K, KQuants.Q6_K, GgmlQuants.Q8_0)
+      .contains(dtype) &&
+      k % DirectBlockElements == 0
+
+  /** Types the experts' direct kernels read, one slot at a time: the dense
+    * ones', and Q6_K (whose several-vector products the dense paths keep apart:
+    * they would not fit in registers).
+    */
+  private def directExperts(dtype: DType, k: Long): Boolean =
+    direct(dtype, k) || dtype == KQuants.Q6_K && k % DirectBlockElements == 0
+
+  /** A prompt's experts on the matrix units (`matvec.hip`'s `experts_matrix`
+    * and `experts_matrix_k`): slots grouped by expert in batches of 16, tiles
+    * of 16 rows, the weights decoded to F16 as the dense GEMMs do.
     */
   private def matrixExperts(dtype: DType, n: Int, k: Int): Boolean =
-    (dtype == RocmFp4.Fast || dtype == RocmFp4.Dual) &&
-      k % DirectBlockElements == 0 && n % 16 == 0
+    Set(
+      RocmFp4.Fast,
+      RocmFp4.Dual,
+      KQuants.Q4_K,
+      KQuants.Q5_K,
+      KQuants.Q6_K,
+      GgmlQuants.Q8_0
+    ).contains(dtype) && k % DirectBlockElements == 0 && n % 16 == 0
 
   private def expertsMatrix(
       x: Tensor,
@@ -420,6 +471,113 @@ private[ops] trait HipExperts extends HipLinear {
     wroteQuantized(target)
   }
 
+  /** Qwen 4's mixture in one launch, routing included (`matvec.hip`'s
+    * `moe_streams`): K-quant routed experts and a Q8_0 shared expert over int8
+    * x, every part computed as the separate launches compute it.
+    */
+  override def mixtureIntoStreams(
+      x: Tensor,
+      weights: ExpertProjections,
+      into: ExpertActivations,
+      out: Tensor,
+      streams: StreamsWrite
+  ): Unit = {
+    val ExpertProjections(
+      router,
+      gate,
+      up,
+      down,
+      sharedGate,
+      sharedUp,
+      sharedDown,
+      sharedRouter
+    ) =
+      weights
+    val tokens = x.shape.dimensions.head
+    val hidden = router.shape.last
+    val intermediate = gate.shape.dimensions(1)
+    val k = into.routeWeights.shape.last
+    val slots = tokens * k
+    val routed = Set(KQuants.Q4_K, KQuants.Q5_K)
+    val downs = Set(KQuants.Q6_K, KQuants.Q5_K)
+    val fused =
+      routed(gate.dtype) && up.dtype == gate.dtype && downs(down.dtype) &&
+        Seq(sharedGate, sharedUp, sharedDown).forall(
+          _.dtype == GgmlQuants.Q8_0
+        ) &&
+        x.shape.rank == 2 && tokens <= MaxMatVecRows &&
+        hidden % DirectBlockElements == 0 && intermediate == 512 &&
+        tokens * intermediate <= MoeSharedValues &&
+        sharedGate.shape == Shape.of(1, intermediate, hidden) &&
+        sharedDown.shape == Shape.of(hidden, intermediate) &&
+        (hidden / 8) % 8 == 0 && GateWaves + slots + tokens <= MoeCounters &&
+        router.dtype == DType.F32 && router.shape.dimensions.head <= 512 &&
+        router.shape.last == hidden
+    if (!fused) super.mixtureIntoStreams(x, weights, into, out, streams)
+    else {
+      val (_, streamCount, _) =
+        Ops.checkStreams("mixtureIntoStreams", Seq(streams.residual), out)
+      val (xq, xd, xs) =
+        quantizedInput(x, tokens, hidden).getOrElse(
+          quantize(x, tokens.toInt, hidden.toInt)
+        )
+      val experts = router.shape.dimensions.head
+      // the router's workgroups first, four rows each (F32_ROWS)
+      val routers = (experts + 3) / 4
+      val pairs = intermediate / 2
+      def workgroups(waves: Long) = (waves + 7) / 8
+      val group = 4 // the down projections' rows of two blocks of 256
+      val grid = routers + tokens + workgroups(tokens * pairs) +
+        workgroups(hidden / group) + workgroups(slots * pairs) +
+        workgroups(slots * hidden / (2 * group)) + 4 * tokens
+      def name(dtype: DType) = dtype.name.toLowerCase
+      launch(
+        kernel(
+          matvecKernels,
+          s"moe_streams_${name(gate.dtype)}_${name(down.dtype)}_group$group"
+        ),
+        grid,
+        256,
+        Pointer(pointer(x)),
+        Pointer(xq),
+        Pointer(xd),
+        Pointer(xs),
+        Pointer(pointer(router)),
+        Pointer(pointer(into.logits)),
+        I32(experts.toInt),
+        Pointer(pointer(into.ids)),
+        Pointer(pointer(into.sharedIds)),
+        I32(hidden.toInt),
+        I32(tokens.toInt),
+        I32(k.toInt),
+        Pointer(pointer(gate)),
+        Pointer(pointer(up)),
+        I64(gate.dtype.byteSize(intermediate * hidden)),
+        Pointer(pointer(into.gated)),
+        I32(intermediate.toInt),
+        Pointer(pointer(sharedGate)),
+        Pointer(pointer(sharedUp)),
+        Pointer(pointer(into.sharedGated)),
+        Pointer(pointer(down)),
+        I64(down.dtype.byteSize(hidden * intermediate)),
+        Pointer(pointer(into.expertOut)),
+        Pointer(pointer(sharedDown)),
+        Pointer(pointer(into.sharedOut)),
+        Pointer(pointer(into.routeWeights)),
+        Pointer(pointer(sharedRouter)),
+        Pointer(offset(pointer(moeCounters), 4L * MoeCounters)),
+        Pointer(pointer(out)),
+        Pointer(pointer(streams.residual)),
+        Pointer(pointer(streams.writes)),
+        I32(streamCount),
+        Pointer(pointer(moeCounters))
+      )
+    }
+  }
+
+  /** `matvec.hip`'s GATE_WAVES: the counters before the gate waves'. */
+  private val GateWaves = 11
+
   /** `moe_rocmfp4`'s counters, then its tokens' shared expert gates and sums'
     * totals.
     */
@@ -427,6 +585,39 @@ private[ops] trait HipExperts extends HipLinear {
 
   /** `moe_rocmfp4`'s LDS for the shared expert's quantized input. */
   private val MoeSharedValues = 8192
+
+  override def moeCombineIntoStreams(
+      expertOut: Tensor,
+      weights: Tensor,
+      shared: Option[SharedExpert],
+      out: Tensor,
+      into: StreamsWrite
+  ): Unit = {
+    val (_, streams, _) =
+      Ops.checkStreams("moeCombineIntoStreams", Seq(into.residual), out)
+    Ops.requireF32("moeCombineIntoStreams", into.residual, into.writes)
+    val Seq(tokens, hidden) = out.shape.dimensions
+    val k = weights.shape.elementCount / tokens
+    def optional(tensor: SharedExpert => Tensor) = Pointer(
+      shared.fold(MemorySegment.NULL)(e => pointer(tensor(e)))
+    )
+    launch(
+      kernel(linearAttentionKernels, "moe_combine_streams"),
+      tokens * 8, // SLICES in the kernel
+      256,
+      Pointer(pointer(expertOut)),
+      Pointer(pointer(weights)),
+      optional(_.output),
+      optional(_.input),
+      optional(_.router),
+      Pointer(pointer(out)),
+      I32(k.toInt),
+      I32(hidden.toInt),
+      Pointer(pointer(into.residual)),
+      Pointer(pointer(into.writes)),
+      I32(streams)
+    )
+  }
 
   override def moeCombineNorm(
       expertOut: Tensor,
@@ -475,13 +666,14 @@ private[ops] trait HipExperts extends HipLinear {
     }
   }
 
+  // writes `out` only: x stays readable as it was quantized
   def expertsGatedLinear(
       x: Tensor,
       gate: Tensor,
       up: Tensor,
       ids: Tensor,
       out: Tensor
-  ): Unit = {
+  ): Unit = keepingQuantized {
     Ops.requireSameShape("expertsGatedLinear", gate, up)
     require(
       gate.dtype == up.dtype,
@@ -492,7 +684,8 @@ private[ops] trait HipExperts extends HipLinear {
       integerX.contains(gate.dtype) && gate.dtype.byteSize(k.toLong) % 4 == 0,
       s"no expert kernel for ${gate.dtype} rows of $k"
     )
-    val directly = direct(gate.dtype, k) && n % 2 == 0
+    val directly =
+      (directExperts(gate.dtype, k) || expertsInt8(gate.dtype, k)) && n % 2 == 0
     if (slots >= GroupedExpertsMinimumSlots && matrixExperts(gate.dtype, n, k))
       expertsMatrix(x, gate, Some(up), ids, out, slots, n, k, divisor)
     else if (slots >= GroupedExpertsMinimumSlots) {
@@ -559,6 +752,31 @@ private[ops] trait HipExperts extends HipLinear {
     val sharedSlots = shared.fold(0L)(_._3.shape.dimensions.head)
     def sharedPointer(part: ((Tensor, Tensor, Tensor)) => Tensor) =
       Pointer(shared.fold(MemorySegment.NULL)(s => pointer(part(s))))
+    if (shared.isEmpty && expertsInt8(gate.dtype, k)) {
+      val rows = x.shape.dimensions.head
+      val (xq, xd, xs) =
+        quantizedInput(x, rows, k).getOrElse(quantize(x, rows.toInt, k))
+      return launch(
+        kernel(
+          matvecKernels,
+          s"matvec_experts_gated_direct_int8_${gate.dtype.name.toLowerCase}"
+        ),
+        (slots.toLong * n / 2 + 7) / 8,
+        256,
+        Pointer(pointer(gate)),
+        Pointer(pointer(up)),
+        I64(gate.dtype.byteSize(n.toLong * k)),
+        Pointer(pointer(ids)),
+        Pointer(xq),
+        Pointer(xd),
+        Pointer(xs),
+        I32(divisor),
+        Pointer(pointer(out)),
+        I32(n),
+        I32(k),
+        I32(slots)
+      )
+    }
     launch(
       kernel(
         matvecKernels,

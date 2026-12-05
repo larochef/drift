@@ -1,6 +1,6 @@
 # 42 — drift runner: an inference engine for Strix Halo
 
-**Status:** partial — steps 1 to 9 done: drift can launch the runner on Qwen 3 and Qwen 3.6 35B-A3B, with MTP drafting and a prefix cache; step 11's image vision done (Qwen 3.6, Qwen 3.8 Flash Next, Qwen Image 2.1 editing); Qwen 3.8 27B (dense) chats; HiDream O1 (which also reads reference images), Mage-Flow (Turbo, Edit Turbo), Nucleus-Image, LLaDA-Image, GRN, FLUX 3 Image Klein and MOSS-Image draw; step 14's MiniMax H3, Wan 2.2 A14B and LTX 2.5 make videos (H3 and LTX with their soundtracks), with LoRAs and image inputs (H3 also guides and a ControlNet, its references built but broken live; LTX guides); groom each later step before building it
+**Status:** partial — steps 1 to 9 done: drift can launch the runner on Qwen 3 and Qwen 3.6 35B-A3B, with MTP drafting and a prefix cache; step 11's image vision done (Qwen 3.6, Qwen 3.8 Flash Next, Qwen Image 2.1 editing); Qwen 3.8 27B (dense) chats; Qwen 4 35B-A3B chats as llama.cpp writes it, with Qwen Sparse Attention past the indexer's budget (run live against llama.cpp: same answers, about 25 % slower); HiDream O1 (which also reads reference images), Mage-Flow (Turbo, Edit Turbo), Nucleus-Image, LLaDA-Image, GRN, FLUX 3 Image Klein, MOSS-Image and MiniMax-H3-Image draw (the last also edits); step 14's MiniMax H3, Wan 2.2 A14B and LTX 2.5 make videos (H3 and LTX with their soundtracks), with LoRAs and image inputs (H3 also guides and a ControlNet, its references built but broken live; LTX guides); groom each later step before building it
 **Depends on:** 06 (runtimes, TheRock), 07 (launch and supervision), 16 (parameter resolution), 17 and 18 (the chat runtime and its sessions), 41 (text projects)
 
 drift's own runner replaces sd-cpp and llama.cpp for one machine: Strix Halo
@@ -1157,10 +1157,29 @@ on the old tool.
          - It answers in ChatDemo at 13.9 tok/s, untuned.
        - **The dense kernels take whole blocks of 32** and now refuse other
          widths. A rank of 16 in the first fixture read as zero.
-    4. **Sparse attention past 2051 tokens**: an indexer kernel that pools,
-       norms, ropes and scores blocks, a top-k of 512, and attention over the
-       chosen blocks. Rolled back with the rest for MTP. Checked on the tiny
-       model with a long prompt.
+    4. ~~**Sparse attention past 2051 tokens**~~ Done 2026-12-04, for Qwen 4
+       (below), whose GGUF sets `compress_ratios` to 4 (llama.cpp runs it).
+       - **Per layer, per run:** the indexer's queries and raw keys
+         (`indexer.q_proj`, `k_proj`); the raw keys go to a table of the
+         sequence by position (`Sequence.positional`, F32), and each block of
+         4 the run completes is pooled (`groupMean`), normed and turned at its
+         first token's position into a second table, by block. Positions are
+         never rewritten but by a run at or before them, so a rollback or a
+         resumed prefix needs nothing more.
+       - **The choice** (`selectKeyBlocks`): only once a token sees more
+         complete blocks than the budget (512); until then every key is seen
+         and no selection is made, exactly the dense attention. Each token
+         scores its blocks `Σ_h relu(q_h · k_b) / √128`, keeps the best 512
+         (ties to the earlier block) as bits, and the attention
+         (`KeySelection`) sees those blocks and its own incomplete one. On the
+         GPU one workgroup per token scores and radix-selects (the scores are
+         never negative, so their bits order as integers); the attention
+         kernel skips a block of 16 keys no row of its tile chose.
+       - **The MTP layer** has its own indexer and tables (`blk.N.indexer.*`).
+       - **Checked** on the tiny model, whose indexer keeps 2 blocks of 4:
+         every position now matches transformers (0.0036%, `Cpu`), the MTP
+         head with its indexer too (0.0031%); the invariant tests (rollback,
+         drafts, prefix cache) pass over sparse positions.
     5. ~~**MTP**~~ Done 2026-09-25, from the sidecar
        (`--spec-draft-model`, drift's MTP checkpoint flag).
        - **The draft pass** (`Qwen4Exp.draft`), as llama.cpp's PR #28243
@@ -1205,7 +1224,120 @@ on the old tool.
          in, and a step took 83 ms. rocprof puts the output head at 10 ms,
          but moving it to device memory changes nothing, so the profiler
          inflates it here; per-kernel costs need another measurement.
-    6. **Server and benchmark** against llama.cpp on the same GGUF, and
+    6. **Qwen 4 35B-A3B** (2026-12-04): transformers' `qwen4_moe` is
+       `qwen4_exp` with no change of behaviour, and llama.cpp (PR #33626)
+       writes it as `qwen4exp`, so it is this model, smaller (40 layers of
+       2048, 256 experts of 512, top 8, 16 query heads, 32 value heads over 16
+       key heads, hyper-connections of rank 256). What its GGUFs (unsloth's)
+       hold that Flash Next's did not, all read:
+       - **Two files**: the n-gram table (20B values) alone in the second
+         (`gguf-split` naming); `WeightSource` maps every file of a split.
+       - **Merged projections**, cut back into views at load:
+         `attn_qkv_gate` ([qkv | z]), `ssm_beta_alpha` ([β | α]),
+         `hc_*_down_inject` ([down | write weights]).
+       - **The MTP layer inside** (`blk.40.nextn.*`, its mixer
+         `nextn.hc_head_*`), used without a draft file.
+       - **The indexer** and `compress_ratios` (above).
+       - **Other exports** keep the n-gram table in the main file, in Q5_0,
+         and the MTP layer in a file of its own (`-md`). Q5_0 is now a staged
+         block type like Q5_1. A failure after a chat stream opened ends it
+         with an `error` event. drift shows that event, and the runner logs
+         it. These exports store the hyper-connections in BF16, where
+         unsloth's are Q8_0. They are made Q8_0 at load when the backend fuses
+         their shape (`Ops.fusesHyperConnectionsInQ8`), so they take the
+         two-launch path. On OpenUncensored's Q4_K_M, plain decoding went from
+         47 to 58 tok/s; with 2 drafts from the separate file, code went from
+         66 to 81 tok/s and prose reached 65–68. The text was the same with
+         and without drafts (ChatDemo, greedy).
+       - **Tokenizer `qwen4`**: Qwen 3.5's pattern, no normalizer, a word in
+         the vocabulary taken whole (`ignore_merges`), as its `tokenizer.json`.
+       - **Its chat template** uses transformers' `{% generation %}` block and
+         the `sort` filter, both now in the runner's Jinja. It takes
+         `reasoning_effort` (xhigh, high, low, off; high when unset), which
+         drift's assistant offers (spec 20).
+       - **Sampling** of a request that names none comes from the GGUF's
+         `general.sampling.*` (here temperature 1.0, top-k 20, top-p 0.95),
+         as llama.cpp reads it, else llama.cpp's defaults.
+       - **Tests**: the tiny fixture is also written as llama.cpp writes Qwen
+         4 (`fixtures/tiny_models.py`, `qwen4exp_gguf`: two files, merged
+         projections, tiled value heads, folded norms, MTP inside); the
+         runner matches transformers on it as on the safetensors. Running
+         llama.cpp's own converter on the fixture was not done (it would
+         confirm the conventions read from its source). The GPU tests pass.
+       - **Run live** (2026-12-04, UD-Q4_K_XL, five greedy chats, one per
+         thinking level and one of 6310 tokens, against llama.cpp b12977
+         Vulkan, 2 MTP drafts each): the same answers, worded apart after a
+         few dozen words. Found and fixed on the way:
+         - Qwen 4 makes `<think>`, `</think>` and `<tool_call>` special
+           tokens; a reply now hides only its stop tokens, so the reasoning
+           splitter and tool calls see them (llama-server's way).
+         - The runner's HTTP server cut answers at Netty's 20 s (a 503); it
+           now waits as long as the model needs.
+         - llama-server gives every template `enable_thinking`, true by
+           default, which Qwen 4's refuses beside `off`: drift sends both.
+       - **Speed** (tok/s, decode; prefill of the 6310-token prompt):
+
+         | | runner | llama.cpp b12986 |
+         |---|---|---|
+         | decode, code and reasoning (165–900 tokens) | 76–80 | 63–67 |
+         | decode, French prose (340 tokens) | 67–70 | 60–61 |
+         | decode after 6310 tokens | 67–70 | 65–67 |
+         | decode without drafts | 54.6 | 53.3 |
+         | prefill, 6310 tokens | 718–844 | 731–812 |
+
+         The same five greedy chats, both servers live, 2 MTP drafts,
+         2026-12-05: three runs each, alternated, the laptop warming
+         through them (both engines' lower ends are the later runs). The
+         first run, 2026-12-04, gave the runner 48–53 and 404. Answers right
+         on both, worded apart after one or two hundred characters, as the
+         runner's earlier answers are from these. Greedy output with up to 7
+         drafts is the output without (a verification's tokens get a
+         step's logits; checked live with 0 and 2 on the five chats, and 2
+         to 7 on a code prompt); from 8 drafts (9 tokens) the products take
+         more than one matrix-vector pass and the mixture its separate
+         launches, as before.
+
+         A token reads about 3.1 GB of weights: linear attention and
+         attention 1.39 GB (Q8_0 and Q5_K), 8 of 256 experts 0.67 GB (Q4_K,
+         Q5_K, Q6_K), the output head 0.42 GB (Q6_K), hyper-connections
+         0.36 GB, the shared expert 0.13 GB. A plain step takes 18.3 ms
+         (about 14 at bandwidth), a 3-token verification 24.4, a draft 2.0.
+         What brought it there, each A/B-measured warm:
+         - **Q8_0 over int8 x** (as llama.cpp's MMVQ): read in place (a
+           lane's 68 bytes start on a word), one routine for any number of
+           vectors, so a verification costs little more than a step and its
+           tokens get a step's exact logits; split kernels for few long
+           rows. Q6_K dense rows (the head) and the experts' K-quants and
+           Q8_0 likewise.
+         - **Hyper-connections in two launches** (`hyperConnection`): norm,
+           down and inject in one, up and the stream mix in the other, x
+           normed and quantized once per workgroup through LDS.
+         - **Qwen 4's mixture of experts in one launch**, routing included
+           (`mixtureIntoStreams`), every part as its separate launch computes
+           it; block outputs join the residual streams in their last kernel's
+           epilogue (`linearIntoStreams`).
+         - **The MTP head**: its output head read through a Q4_K copy made at
+           load (2.9 → 2.0 ms a draft, acceptance unchanged), its
+           hyper-connections and shared expert made Q8_0 for the fused
+           kernels; an argmax in slices.
+         - **No host wait mid-step**: writes from pinned staging, queued; a
+           readback polls the queue before sleeping (a blocking wait woke
+           about a millisecond late); the indexer's block positions written
+           once per run.
+         - **Prefill**: the experts' K-quants and Q8_0 on the matrix units
+           (`experts_matrix_k`), 479 → 992 tok/s on 6310 tokens.
+         - **Long context**: the indexer's block scores across the GPU
+           (`score_key_blocks`, a wave per block) instead of one workgroup a
+           token: a verification after 6300 tokens 29.2 → 27.3 ms. Left: the
+           sparse attention reads nearly every 16-key tile (the chosen
+           4-key blocks are scattered), once per verified token, 129 µs a
+           layer there against 22 at a short context.
+         Tried and dropped: reading a verification's shared experts once
+         (float and int8: the cache already serves the repeats, and fewer
+         waves lost more), a truncated draft vocabulary (French drafts lose
+         acceptance), HIP graphs (2.35 against 2.7 µs a launch), hc_down
+         without barriers (as slow: it is compute, not sync).
+    7. **Server and benchmark** against llama.cpp on the same GGUF, and
        drift's launch. A first speed round is done (2026-09-25). Each change
        was A/B-measured warm on the laptop; rocprof misled here (it put the
        output head at 10 ms; skipping it saves 3).
@@ -1859,6 +1991,59 @@ on the old tool.
         loaded in 4 s; pictures in `~/dev/redraw-experiments/2026-10-07-grn/`.
       - **Left.** Other shapes than a square run live; the 8B and video
         models; a launch from drift.
+    - **Done 2026-11-28: MiniMax-H3-Image**, txt2img, up to 16 references,
+      img2img with a mask, LoRAs (`diffusion/MiniMaxH3ImagePipeline`). It is
+      MiniMax H3's transformer without its audio layers (`MiniMaxH3`, the
+      audio optional) and H3's VAE with a 2-D decoder (`MiniMaxH3Vae`,
+      `MiniMaxH3VideoEncoder` over one frame); the text encoder is H3's.
+      sd-cpp runs it too (since its 2026-11-11 builds), so the architecture lists both
+      engines.
+      - **Reference.** diffusers' `minimax_h3_image` modular pipeline,
+        `MiniMaxH3ImageTransformer2DModel`, `AutoencoderKLMiniMaxH3Image`;
+        sd-cpp's `minimax_h3.hpp` for the single-file heads.
+      - **Heads.** Six output heads, one a distilled step. The single-file
+        releases (ComfyUI's, the GGUFs) fuse them into
+        `final_layer.video_out`: head 0, then each other head minus head 0
+        (checked against `pdd_fused_heads.safetensors`). A step between two
+        levels reads head 0 plus the offsets of the distilled steps it spans,
+        weighted by their share (`MiniMaxH3Config.pddWeights`, sd-cpp's
+        rule); the six released steps read head 0 and their own.
+      - **Sampling.** Euler down `1, 0.9675, 0.8875, 0.75, 0.5328, 0.2320,
+        0`; another step count takes as many equal parts of that curve,
+        custom sigmas run as given. One pass a step: no CFG, no shift.
+      - **Layout.** `[text | references | picture]`: each reference one slot
+        on the rotary clock after the text, the picture the next; vision
+        blocks modulated as image rows, references held at `t = 0.999`.
+      - **References.** Short edge brought within 1024–2048 for the VAE,
+        to 1024 for the tower (LANCZOS, sides of 32); labelled
+        `Picture i: `; cropped to whole latents, a posterior draw rounded to
+        F16, then cropped to whole patches. Draws off the
+        request's torch generator in diffusers' order: the references'
+        posteriors, the picture's noise, the references' noise.
+      - **Canvas.** At least 4 megapixels (diffusers' `min_generation_area`):
+        a smaller request is generated larger at its aspect and resized back
+        with LANCZOS.
+      - **VAE.** The video VAE's encoder; a 2-D ViT decoder (1024 wide, 24
+        blocks, RoPE over (h, w) on 32 of 64 values), 256-pixel tiles
+        overlapping by 64. The file carries no latent statistics: the
+        released ones, the video VAE's.
+      - **Checks.** `fixtures/tiny_minimax_h3_image.py` (diffusers 0.43): one
+        step's velocity through the fused heads 0.006 % on `Cpu`, 0.007 % on
+        `Hip`; the decoder 1.4e-4 a pixel, the encoder's mean and draw within
+        0.14 %. `MiniMaxH3ImageTests` for the canvas, the levels, the heads'
+        weights.
+      - **Live.** unsloth's Q8_0, the Q4_K_M text encoder: 1024 asked, 2048²
+        made, 12 s a step, 87 s in all; an edit of it with one reference
+        18 s a step, 122 s. sd-cpp master-1147, same file at 2048²: sampling
+        91 s against the runner's 75 s. Through the image server (the jar
+        drift installs, the architecture's flags, `/sdcpp/v1/img_gen`):
+        4096² in 375 s (60 s a step), no tile seam; an edit with a 1000 × 700
+        reference (read at 1472 × 1024) 133 s; img2img under a mask 61 s.
+        A community LoRA (`diffusion_model.` names, two references): 208 of
+        208 updates applied.
+      - **Backend.** References go to it at their own size
+        (`ReferenceImages`): it bounds them itself, in sd-cpp too.
+      - **Left.** A launch from drift; MiniMax's prompt expander.
     - **Done 2026-10-22: MOSS-Image** (SFT and Base), txt2img, img2img with
       a mask, LoRAs (`models/MossImage`, `diffusion/MossImagePipeline`); the
       FLUX.2 VAE (`FluxVae`) and Qwen3.5-9B (`Qwen35.lastHiddenState`) as

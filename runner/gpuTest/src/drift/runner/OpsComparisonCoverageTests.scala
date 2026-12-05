@@ -113,7 +113,6 @@ object OpsComparisonCoverageTests extends TestSuite {
     "pixelsToPatches",
     "ropeTable",
     "rowGatedAdd",
-    "scaledActivation",
     "scatterAddRows",
     "snake",
     "transpose",

@@ -9,10 +9,10 @@ families to build (all when none is named):
     /opt/comfyui/venv/bin/python runner/fixtures/tiny_models.py qwen3 qwen35 qwen35moe
 
 mistral also needs the `gguf` package (`--with gguf` below); qwen4exp needs
-transformers 5.17 (the first release with `qwen4_exp`):
+transformers 5.17 (the first release with `qwen4_exp`) and `gguf` too:
 
     uv run --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
-        --with torch --with transformers==5.17.0 --with safetensors \
+        --with torch --with transformers==5.17.0 --with safetensors --with gguf \
         python runner/fixtures/tiny_models.py qwen4exp
 
 Outputs are committed under runner/test/resources/fixtures/tiny/.
@@ -462,8 +462,169 @@ def qwen4exp():
     mtp_logits = qwen4exp_mtp(model, config, ids, folder / "mtp.safetensors")
     save_file({"ids": ids[0].to(torch.int32), "logits": logits.contiguous(), "mtp_logits": mtp_logits.contiguous()},
               folder / "expected.safetensors")
+    qwen4exp_gguf(config, folder)
     print(f"qwen4exp: logits {tuple(logits.shape)}, |max| {logits.abs().max():.3f}; "
           f"MTP logits {tuple(mtp_logits.shape)}, |max| {mtp_logits.abs().max():.3f}")
+
+
+def qwen4exp_gguf(config, folder):
+    """The same model and MTP head as llama.cpp's converter writes Qwen 4 (its
+    conversion/qwen4exp.py and qwen.py, master of 2026-12-04): GGUF names, the
+    norms folded to (1 + w) but the DeltaNet's output norm, A_log as -exp, the
+    value heads reordered from grouped to tiled, the shared-input projections
+    merged ([qkv | z], [beta | alpha], [down | inject]), the indexer's q and k
+    apart, the MTP layer as block 4 with its own stream mixer, and the n-gram
+    table alone in the second file of two."""
+    import gguf
+    from safetensors.torch import load_file
+    weights = load_file(folder / "model.safetensors")
+    mtp = load_file(folder / "mtp.safetensors")
+    layers = config.num_hidden_layers
+    k_heads, v_heads = config.linear_num_key_heads, config.linear_num_value_heads
+    k_dim, v_dim = config.linear_key_head_dim, config.linear_value_head_dim
+
+    def tiled(tensor, dim, head):
+        # grouped by key head [K0: v0 v1, K1: v0 v1] to tiled [K0 v0, K1 v0, K0 v1, K1 v1]
+        shape = list(tensor.shape)
+        dim = dim % len(shape)
+        tensor = tensor.reshape(*shape[:dim], k_heads, v_heads // k_heads, head, *shape[dim + 1:])
+        return tensor.transpose(dim, dim + 1).reshape(*shape).contiguous()
+
+    def folded(tensor):
+        return tensor + 1
+
+    tensors = {"token_embd.weight": weights["model.embed_tokens.weight"],
+               "output.weight": weights["lm_head.weight"]}
+
+    def connection(target, source, writes):
+        tensors[target + "_norm.weight"] = folded(source["hc_norm.weight"])
+        tensors[target + "_up.weight"] = source["input_mix_weight_up.weight"]
+        if writes:
+            tensors[target + "_down_inject.weight"] = torch.cat(
+                [source["input_mix_weight_down.weight"], source["block_inject_weight.weight"]])
+        else:
+            tensors[target + "_down.weight"] = source["input_mix_weight_down.weight"]
+
+    def under(prefix):
+        return {n[len(prefix):]: t for n, t in weights.items() if n.startswith(prefix)}
+
+    connection("output_hc", under("model.hyper_connection_mixer."), writes=False)
+    qk = 2 * k_heads * k_dim
+    for i in range(layers):
+        h, g = under(f"model.layers.{i}."), f"blk.{i}."
+        connection(g + "hc_attn", under(f"model.layers.{i}.attn_hyper_connection."), writes=True)
+        connection(g + "hc_ffn", under(f"model.layers.{i}.mlp_hyper_connection."), writes=True)
+        if config.layer_types[i] == "linear_attention":
+            qkv = h["linear_attn.in_proj_qkv.weight"]
+            qkv = torch.cat([qkv[:qk], tiled(qkv[qk:], 0, v_dim)])
+            tensors[g + "attn_qkv_gate.weight"] = torch.cat([qkv, tiled(h["linear_attn.in_proj_z.weight"], 0, v_dim)])
+            tensors[g + "ssm_beta_alpha.weight"] = torch.cat(
+                [tiled(h["linear_attn.in_proj_b.weight"], 0, 1), tiled(h["linear_attn.in_proj_a.weight"], 0, 1)])
+            tensors[g + "ssm_a"] = -torch.exp(tiled(h["linear_attn.A_log"].unsqueeze(-1), 0, 1).squeeze(-1))
+            tensors[g + "ssm_dt.bias"] = tiled(h["linear_attn.dt_bias"].unsqueeze(-1), 0, 1).squeeze(-1)
+            conv = h["linear_attn.conv1d.weight"].squeeze()
+            tensors[g + "ssm_conv1d.weight"] = torch.cat([conv[:qk], tiled(conv[qk:], 0, v_dim)])
+            tensors[g + "ssm_norm.weight"] = h["linear_attn.norm.weight"]
+            tensors[g + "ssm_out.weight"] = tiled(h["linear_attn.out_proj.weight"], 1, v_dim)
+        else:
+            for name, source in [("attn_q", "q_proj"), ("attn_k", "k_proj"), ("attn_v", "v_proj"),
+                                 ("attn_output", "o_proj")]:
+                tensors[g + name + ".weight"] = h[f"self_attn.{source}.weight"]
+            tensors[g + "attn_q_norm.weight"] = folded(h["self_attn.q_norm.weight"])
+            tensors[g + "attn_k_norm.weight"] = folded(h["self_attn.k_norm.weight"])
+            queries = config.indexer_n_heads * config.indexer_head_dim
+            index_qk = h["self_attn.indexer.index_qk_proj.weight"]
+            tensors[g + "indexer.q_proj.weight"] = index_qk[:queries]
+            tensors[g + "indexer.k_proj.weight"] = index_qk[queries:]
+            tensors[g + "indexer.q_norm.weight"] = folded(h["self_attn.indexer.q_layernorm.weight"])
+            tensors[g + "indexer.k_norm.weight"] = folded(h["self_attn.indexer.k_layernorm.weight"])
+        # save_pretrained writes an expert's projections apart
+        tensors[g + "ffn_gate_inp.weight"] = h["mlp.gate.weight"]
+        for name in ("gate", "up", "down"):
+            tensors[g + f"ffn_{name}_exps.weight"] = torch.stack(
+                [h[f"mlp.experts.{e}.{name}_proj.weight"] for e in range(config.num_experts)])
+        for name in ("gate", "up", "down"):
+            tensors[g + f"ffn_{name}_shexp.weight"] = h[f"mlp.shared_expert.{name}_proj.weight"]
+        tensors[g + "ffn_gate_inp_shexp.weight"] = h["mlp.shared_expert_gate.weight"].view(-1)
+        if f"model.layers.{i}.ple.key_proj.weight" in weights:
+            tensors[g + "ple_key.weight"] = h["ple.key_proj.weight"]
+            tensors[g + "ple_value.weight"] = h["ple.value_proj.weight"]
+            for name in ("key", "query", "conv"):
+                tensors[g + f"ple_norm_{name}.weight"] = folded(h[f"ple.norm_{name}.weight"])
+            tensors[g + "ple_conv1d.weight"] = h["ple.conv1d.weight"].squeeze()
+            shards = sorted((n for n in h if n.startswith("ple.ple_embedding.ngram_embedding.shard_")),
+                            key=lambda n: int(n.split("shard_")[1].split(".")[0]))
+            table = torch.cat([h[n] for n in shards])
+            hash_constants = {name: h[f"ple.ple_embedding.{name}"].tolist()
+                              for name in ("layer_multipliers", "ngram_heads_offsets", "ngram_heads_vocab_sizes")}
+            ple_layer, ple_width = i, table.shape[1]
+    # the MTP head: its sidecar's tensors as block `layers`, the mixer its own
+    g = f"blk.{layers}."
+    for name, tensor in mtp.items():
+        if name.startswith("output_hc_"):
+            name = g + "nextn.hc_head_" + name[len("output_hc_"):]
+        tensors[name] = tensor
+    for prefix in (g + "hc_attn", g + "hc_ffn"):
+        tensors[prefix + "_down_inject.weight"] = torch.cat(
+            [tensors.pop(prefix + "_down.weight"), tensors.pop(prefix + "_inject.weight")])
+
+    def writer(number, count):
+        out = gguf.GGUFWriter(folder / f"model-{number:05d}-of-{count:05d}.gguf", "qwen4exp")
+        out.add_uint16("split.no", number - 1)
+        out.add_uint16("split.count", count)
+        out.add_int32("split.tensors.count", len(tensors) + 1)
+        return out
+
+    first = writer(1, 2)
+    first.add_block_count(layers + 1)
+    first.add_uint32("qwen4exp.nextn_predict_layers", 1)
+    first.add_context_length(config.max_position_embeddings)
+    first.add_embedding_length(config.hidden_size)
+    first.add_head_count(config.num_attention_heads)
+    first.add_head_count_kv(config.num_key_value_heads)
+    first.add_key_length(config.head_dim)
+    first.add_value_length(config.head_dim)
+    first.add_rope_dimension_count(int(config.head_dim * config.rope_parameters["partial_rotary_factor"]))
+    first.add_rope_dimension_sections(config.rope_parameters["mrope_section"] + [0])
+    first.add_rope_freq_base(config.rope_parameters["rope_theta"])
+    first.add_layer_norm_rms_eps(config.rms_norm_eps)
+    first.add_expert_count(config.num_experts)
+    first.add_expert_used_count(config.num_experts_per_tok)
+    first.add_expert_feed_forward_length(config.moe_intermediate_size)
+    first.add_expert_shared_feed_forward_length(config.shared_expert_intermediate_size)
+    first.add_uint32("qwen4exp.ssm.conv_kernel", config.linear_conv_kernel_dim)
+    first.add_uint32("qwen4exp.ssm.state_size", k_dim)
+    first.add_uint32("qwen4exp.ssm.group_count", k_heads)
+    first.add_uint32("qwen4exp.ssm.time_step_rank", v_heads)
+    first.add_uint32("qwen4exp.ssm.inner_size", v_heads * v_dim)
+    first.add_uint32("qwen4exp.full_attention_interval", 4)
+    first.add_uint32("qwen4exp.hyper_connection.count", config.hc_count)
+    first.add_uint32("qwen4exp.hyper_connection.low_rank", config.hc_lowrank)
+    first.add_uint32("qwen4exp.attention.indexer.head_count", config.indexer_n_heads)
+    first.add_uint32("qwen4exp.attention.indexer.key_length", config.indexer_head_dim)
+    first.add_uint32("qwen4exp.attention.indexer.top_k", config.indexer_budget)
+    first.add_array("qwen4exp.attention.compress_ratios",
+                    [0 if t == "linear_attention" else config.indexer_compress_ratio for t in config.layer_types]
+                    + [config.indexer_compress_ratio])
+    first.add_array("qwen4exp.ple.layers", [ple_layer])
+    first.add_uint32("qwen4exp.ple.ngram_size", config.ngram_size)
+    first.add_uint32("qwen4exp.ple.heads_per_ngram", config.heads_per_ngram)
+    first.add_uint32("qwen4exp.ple.conv_kernel", config.ple_conv_kernel_size)
+    first.add_uint32("qwen4exp.ple.eos_token_id", config.eos_token_id)
+    first.add_uint32("qwen4exp.embedding_length_per_layer_input", ple_width)
+    for key, name in [("layer_multipliers", "layer_multipliers"), ("head_offsets", "ngram_heads_offsets"),
+                      ("head_vocab_sizes", "ngram_heads_vocab_sizes")]:  # 45-bit multipliers: 64-bit arrays
+        first.add_key_value(f"qwen4exp.ple.{key}", hash_constants[name], gguf.GGUFValueType.ARRAY,
+                            sub_type=gguf.GGUFValueType.UINT64)
+    for name, tensor in tensors.items():
+        first.add_tensor(name, tensor.float().contiguous().numpy())
+    second = writer(2, 2)
+    second.add_tensor("per_layer_token_embd.weight", table.float().contiguous().numpy())
+    for out in (first, second):
+        out.write_header_to_file()
+        out.write_kv_data_to_file()
+        out.write_tensors_to_file()
+        out.close()
 
 
 def qwen4exp_mtp(model, config, ids, sidecar):
@@ -472,10 +633,11 @@ def qwen4exp_mtp(model, config, ids, sidecar):
     model's four streams after its last layer at i, each normed per stream;
     each stream joins the two halves through `eh_proj`; then one decoder layer
     (hyper-connections, attention, experts) and the MTP's own stream mixer give
-    the logits of token i+2. Attention is dense everywhere here, the model's
-    too, as llama.cpp's draft graph and the runner compute it. The head is
-    written as a sidecar with GGUF names and norms folded to (1 + w), as the
-    published MTP GGUFs hold it; returns every entry's logits."""
+    the logits of token i+2. The layer's attention is Qwen Sparse Attention,
+    its indexer over its own entries, as llama.cpp's draft graph runs Qwen 4's
+    (whose GGUF carries `blk.N.indexer.*`). The head is written as a sidecar
+    with GGUF names and norms folded to (1 + w), as the published GGUFs hold
+    it; returns every entry's logits."""
     from transformers.models.qwen4_exp.modeling_qwen4_exp import (
         Qwen4ExpTextDecoderLayer, Qwen4ExpTextGatedResidual)
     hidden_size, streams = config.hidden_size, config.hc_count
@@ -491,11 +653,6 @@ def qwen4exp_mtp(model, config, ids, sidecar):
                     parameter.copy_(0.2 * torch.randn_like(parameter))
                 else:
                     parameter.copy_(torch.randn_like(parameter) / parameter.shape[-1] ** 0.5)
-
-    def dense(*_, **__):  # every token selected
-        return 0.0
-    for module in [layer] + [l for l in model.model.layers if hasattr(l, "self_attn")]:
-        module.self_attn.indexer.forward = dense
 
     def norm(x, weight, groups=1):
         x = x.view(*x.shape[:-1], groups, -1)
@@ -538,6 +695,13 @@ def qwen4exp_mtp(model, config, ids, sidecar):
         tensors[g + name + ".weight"] = module.weight.detach().contiguous()
     tensors[g + "attn_q_norm.weight"] = folded(attention.q_norm.weight.detach())
     tensors[g + "attn_k_norm.weight"] = folded(attention.k_norm.weight.detach())
+    indexer = attention.indexer
+    queries = indexer.index_n_heads * indexer.index_head_dim
+    qk = indexer.index_qk_proj.weight.detach()
+    tensors[g + "indexer.q_proj.weight"] = qk[:queries].contiguous()
+    tensors[g + "indexer.k_proj.weight"] = qk[queries:].contiguous()
+    tensors[g + "indexer.q_norm.weight"] = folded(indexer.q_layernorm.weight.detach())
+    tensors[g + "indexer.k_norm.weight"] = folded(indexer.k_layernorm.weight.detach())
     mlp = layer.mlp
     gate_up = mlp.experts.gate_up_proj.detach()
     intermediate = gate_up.shape[1] // 2

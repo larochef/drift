@@ -20,6 +20,7 @@ object TestData {
     "Q4_0" -> Seq(0),
     "Q4_K" -> Seq(0, 2),
     "Q6_K" -> Seq(208),
+    "Q5_0" -> Seq(0),
     "Q5_1" -> Seq(0, 2),
     "Q5_K" -> Seq(0, 2),
     "IQ4_NL" -> Seq(0),

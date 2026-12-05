@@ -194,14 +194,15 @@ class AssistantComposer(
           .preventDefault --> (_ => sendDraft())
       )
     ),
+    // wraps where the column is narrow (a drawer beside a form): the controls
+    // go to a line of their own instead of running under Send
     div(
-      cls := "level is-mobile",
+      cls := "is-flex is-flex-wrap-wrap is-align-items-center",
+      styleAttr := "gap: 0.5rem;",
+      fileAttach,
+      ReasoningEffortPicker(service).element,
       div(
-        cls := "level-left",
-        div(cls := "level-item", fileAttach)
-      ),
-      div(
-        cls := "level-right",
+        styleAttr := "margin-left: auto;",
         child <-- service.streaming.map {
           case true =>
             button(

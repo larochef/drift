@@ -1,6 +1,6 @@
 package drift.runner.ops
 
-import drift.runner.native.KernelArgument.{I32, Pointer}
+import drift.runner.native.KernelArgument.{F32, I32, Pointer}
 import drift.runner.tensor.*
 
 import java.lang.foreign.*
@@ -14,16 +14,41 @@ private[ops] trait HipSequence extends HipBase {
 
   def argmax(values: Tensor): Int = {
     Ops.requireF32("argmax", values)
-    launch(
-      kernel(normKernels, "argmax_f32"),
-      1,
-      1024,
-      Pointer(pointer(values)),
-      Pointer(pointer(argmaxIndex)),
-      I32(values.shape.elementCount.toInt)
-    )
-    hip.copy(intStaging, pointer(argmaxIndex), 4)
+    val count = values.shape.elementCount
+    // a long row in slices of at least 4096, one workgroup each
+    val slices = math.min(ArgmaxSlices.toLong, (count + 4095) / 4096)
+    if (slices <= 1)
+      launch(
+        kernel(normKernels, "argmax_f32"),
+        1,
+        1024,
+        Pointer(pointer(values)),
+        Pointer(pointer(argmaxIndex)),
+        I32(count.toInt)
+      )
+    else
+      launch(
+        kernel(normKernels, "argmax_f32_slices"),
+        slices,
+        1024,
+        Pointer(pointer(values)),
+        Pointer(pointer(argmaxIndex)),
+        I32(count.toInt),
+        Pointer(pointer(argmaxPartial)),
+        Pointer(pointer(argmaxFinished))
+      )
+    hip.copyPinned(intStaging, pointer(argmaxIndex), 4)
+    queueDrained()
     intStaging.get(JAVA_INT, 0)
+  }
+
+  private val ArgmaxSlices = 64
+  private lazy val argmaxPartial =
+    allocate(DType.I32, Shape.of(2 * ArgmaxSlices))
+  private lazy val argmaxFinished = {
+    val counter = allocate(DType.I32, Shape.of(1))
+    zero(counter)
+    counter
   }
 
   /** `candidates`' ids and values, `[rows, count]` pairs of ints. */
@@ -78,7 +103,8 @@ private[ops] trait HipSequence extends HipBase {
       Pointer(pointer(chunkCandidates)),
       Pointer(pointer(finishedCandidates))
     )
-    hip.copy(intStaging, pointer(buffer), 4 * pairs)
+    hip.copyPinned(intStaging, pointer(buffer), 4 * pairs)
+    queueDrained()
     val all = intStaging.asSlice(0, 4 * pairs).toArray(JAVA_INT)
     (0 until rows).map { row =>
       val at = 2 * row * count
@@ -221,6 +247,130 @@ private[ops] trait HipSequence extends HipBase {
     zero(counters)
     counters
   }
+
+  /** Q8_0 hyper-connections over streams of `HyperWidth`, for fewer tokens than
+    * a GEMM takes, in two launches per `HyperTokens` of them (`matvec.hip`'s
+    * `hc_down` and `hc_up_mix`): x normed and quantized once per workgroup, no
+    * gates written.
+    */
+  override def hyperConnection(
+      x: Tensor,
+      norm: Tensor,
+      epsilon: Float,
+      weightOffset: Float,
+      streams: Int,
+      down: Tensor,
+      up: Tensor,
+      inject: Option[(Tensor, Tensor)],
+      normed: Tensor,
+      low: Tensor,
+      gates: Tensor,
+      out: Tensor
+  ): Unit = {
+    val tokens = x.shape.dimensions.head
+    val cols = x.shape.last
+    val lowRows = down.shape.dimensions.head
+    val fused = x.shape.rank == 2 && tokens < HyperMaximumTokens &&
+      cols % streams == 0 &&
+      fusesHyperConnectionsInQ8(streams, cols / streams, lowRows) &&
+      (down +: up +: inject.map(_._1).toSeq).forall(
+        _.dtype == GgmlQuants.Q8_0
+      ) &&
+      down.shape.dimensions == Vector(lowRows, cols) &&
+      up.shape.dimensions == Vector(cols, lowRows) &&
+      inject.forall(_._1.shape.dimensions == Vector(streams.toLong, cols))
+    if (!fused)
+      super.hyperConnection(
+        x,
+        norm,
+        epsilon,
+        weightOffset,
+        streams,
+        down,
+        up,
+        inject,
+        normed,
+        low,
+        gates,
+        out
+      )
+    else if (tokens > HyperTokens)
+      // a few tokens at a time: each token's values as when it runs alone (a
+      // verification's as a decode step's)
+      (0L until tokens by HyperTokens.toLong).foreach { first =>
+        val count = math.min(HyperTokens.toLong, tokens - first)
+        def rows(tensor: Tensor) = tensor.rows(first, count)
+        hyperConnection(
+          rows(x),
+          norm,
+          epsilon,
+          weightOffset,
+          streams,
+          down,
+          up,
+          inject.map((weight, writes) => (weight, rows(writes))),
+          rows(normed),
+          rows(low),
+          rows(gates),
+          rows(out)
+        )
+      }
+    else {
+      val parts = 64 / (cols / 256)
+      val rows = lowRows + inject.fold(0L)(_ => streams.toLong)
+      val perGroup = parts * HyperRowsPerLane
+      launch(
+        kernel(matvecKernels, "hc_down_q8_0"),
+        (rows + perGroup - 1) / perGroup,
+        256,
+        Pointer(pointer(x)),
+        Pointer(pointer(norm)),
+        F32(epsilon),
+        F32(weightOffset),
+        I32(streams),
+        Pointer(pointer(down)),
+        I32(lowRows.toInt),
+        Pointer(inject.fold(MemorySegment.NULL)(i => pointer(i._1))),
+        Pointer(pointer(normed)),
+        Pointer(pointer(low)),
+        Pointer(inject.fold(MemorySegment.NULL)(i => pointer(i._2))),
+        I32(tokens.toInt)
+      )
+      val (target, quantized) = quantizedTarget(out, HyperWidth)
+      launch(
+        kernel(matvecKernels, "hc_up_mix_q8_0"),
+        HyperWidth / 64,
+        256,
+        (Seq(
+          Pointer(pointer(up)),
+          Pointer(pointer(low)),
+          Pointer(pointer(normed)),
+          Pointer(pointer(out)),
+          I32(streams),
+          I32(tokens.toInt)
+        ) ++ quantized)*
+      )
+      wroteQuantized(target)
+    }
+  }
+
+  override def fusesHyperConnectionsInQ8(
+      streams: Int,
+      width: Long,
+      lowRank: Long
+  ): Boolean =
+    Set(1, 2, 4)(streams) && width == HyperWidth && lowRank == HyperLowRank
+
+  /** `matvec.hip`'s HC_TOKENS and HC_WIDTH. */
+  private val HyperTokens = 4
+
+  /** Below HipLinear's GEMM rows: a verification's or a short run's tokens. */
+  private val HyperMaximumTokens = 32
+  private val HyperWidth = 2048
+  private val HyperLowRank = 256
+
+  /** Rows each lane of `hc_down` takes (HC_DOWN_ROWS). */
+  private val HyperRowsPerLane = 4
 
   def streamsMix(
       gates: Tensor,

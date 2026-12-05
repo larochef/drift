@@ -11,7 +11,8 @@ import com.raquo.laminar.api.L.*
 import org.scalajs.dom
 
 /** What the live assistant session says of its model — its context size,
-  * whether it reads pictures — asked of the backend once the session is up.
+  * whether it reads pictures, the levels of thinking it takes — asked of the
+  * backend once the session is up, and the level chosen for the next replies.
   */
 final private[services] class AssistantSessionProperties {
 
@@ -24,6 +25,20 @@ final private[services] class AssistantSessionProperties {
   val propertiesError: Signal[Option[String]] = _propertiesError.signal
 
   def now: Option[AssistantProperties] = _properties.now()
+
+  /** The level of thinking chosen; none: the chat template's own default. Kept
+    * when the model changes, and sent only to a model that takes it.
+    */
+  private val _reasoningEffort = Var(Option.empty[String])
+  val reasoningEffort: Signal[Option[String]] = _reasoningEffort.signal
+
+  def chooseReasoningEffort(level: Option[String]): Unit =
+    _reasoningEffort.set(level)
+
+  def reasoningEffortNow: Option[String] =
+    _reasoningEffort
+      .now()
+      .filter(level => now.exists(_.reasoningEfforts.contains(level)))
 
   def loadProperties(sessionId: String): Unit =
     dom

@@ -1,5 +1,6 @@
 package drift.runner.decode
 
+import drift.runner.formats.GgufFile
 import drift.runner.ops.{Candidates, Ops}
 
 import scala.util.Random
@@ -20,6 +21,34 @@ final case class Sampling(
 
 object Sampling {
   val Greedy: Sampling = Sampling(0f, 0, 1f, 0f, 0L)
+}
+
+/** What a request that names no sampling gets: the model's own recommendation
+  * where its GGUF carries one (`general.sampling.*`, as llama.cpp reads it),
+  * llama.cpp's defaults otherwise.
+  */
+final case class SamplingDefaults(
+    temperature: Float,
+    topK: Int,
+    topP: Float,
+    minP: Float
+)
+
+object SamplingDefaults {
+  val LlamaCpp: SamplingDefaults = SamplingDefaults(0.8f, 40, 0.95f, 0.05f)
+
+  def fromGguf(file: GgufFile): SamplingDefaults = {
+    def number(key: String) =
+      Option.when(file.metadata.contains(s"general.sampling.$key"))(
+        file.double(s"general.sampling.$key")
+      )
+    SamplingDefaults(
+      number("temp").fold(LlamaCpp.temperature)(_.toFloat),
+      number("top_k").fold(LlamaCpp.topK)(_.toInt),
+      number("top_p").fold(LlamaCpp.topP)(_.toFloat),
+      number("min_p").fold(LlamaCpp.minP)(_.toFloat)
+    )
+  }
 }
 
 /** Draws from a row's candidates, its largest logits sorted on the GPU, so the

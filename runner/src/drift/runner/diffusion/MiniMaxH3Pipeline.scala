@@ -159,6 +159,9 @@ final class MiniMaxH3Pipeline(
   private def keyframes =
     transformer.partition == MiniMaxH3Partition.Keyframes
 
+  // the video family holds only the checkpoints with their audio layers
+  private val audioWidth = transformer.config.audioWidth.get
+
   private val TextLayer = 50
   private val AudioShift = 3.0
   private val AudioLatentsPerSecond = 40
@@ -492,7 +495,7 @@ final class MiniMaxH3Pipeline(
         latentWidth,
         channels,
         MiniMaxH3Layout.AudioChannels * audioLatents,
-        c.audioWidth,
+        audioWidth,
         ConditionLevel
       )
       val (keyframeRows, referenceRows) =
@@ -511,7 +514,7 @@ final class MiniMaxH3Pipeline(
           ),
           audio.map(rows =>
             held.fromFloats(
-              Shape.of(rows.length / c.audioWidth, c.audioWidth),
+              Shape.of(rows.length / audioWidth, audioWidth),
               rows
             )
           )
@@ -579,7 +582,7 @@ final class MiniMaxH3Pipeline(
       val video =
         held.fromFloats(Shape.of(layout.videoRows, c.videoWidth), videoNoise)
       val audio =
-        held.fromFloats(Shape.of(layout.audioRows, c.audioWidth), audioNoise)
+        held.fromFloats(Shape.of(layout.audioRows, audioWidth), audioNoise)
       val (videoVelocity, audioVelocity) = (
         held.allocate(DType.F32, video.shape),
         held.allocate(DType.F32, audio.shape)

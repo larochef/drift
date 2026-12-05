@@ -51,6 +51,7 @@ struct AttentionArguments {
   float* out;              // [tokens, q heads, D]
   float* partial_o;        // [kv heads, rows, splits, D]
   float* partial_ml;       // [kv heads, rows, splits, 2]
+  const unsigned* selected;  // [tokens, selected_words] chosen blocks of keys, or null: every key
   int tokens, q_heads, kv_heads, page_size;
   int query_start;         // position of the first query token
   int key_count;           // keys in the cache, the queries' own included
@@ -61,7 +62,28 @@ struct AttentionArguments {
   int splits;
   int token_tiles;         // 1: one token per tile, SPLIT_BLOCKS blocks per split
   int first_group;         // tiled: the workgroup this launch starts at, when the rows go in several launches
+  int selected_words;      // words of `selected` per token
+  int selection_block;     // keys per block of `selected`
 };
+
+// Whether a token at `position` sees `key` through its chosen blocks: those of
+// its (position + 1) / block complete blocks whose bit is set, and every key
+// after them.
+__device__ inline bool chosen(const AttentionArguments& a, int token, int position, int key) {
+  const int block = key / a.selection_block;
+  if (block >= (position + 1) / a.selection_block) return true;
+  return (a.selected[(long long)token * a.selected_words + block / 32] >> (block % 32)) & 1u;
+}
+
+// Whether a token at `position` sees any of keys key0 .. key0 + 15.
+__device__ inline bool chosen_any(const AttentionArguments& a, int token, int position, int key0) {
+  const int first = key0 / a.selection_block, last = (key0 + 15) / a.selection_block;
+  if (last >= (position + 1) / a.selection_block) return true;
+  const unsigned* words = a.selected + (long long)token * a.selected_words;
+  for (int block = first; block <= last; ++block)
+    if ((words[block / 32] >> (block % 32)) & 1u) return true;
+  return false;
+}
 
 constexpr int TOKEN_SPLITS = 32, MIN_SPLIT_BLOCKS = 2;
 
@@ -121,6 +143,9 @@ __device__ void attention(const AttentionArguments& a) {
 
   for (int block = begin; block < end; ++block) {
     const int key0 = block * 16;
+    // a block no row of the tile chose is not read at all (the whole wave
+    // agrees, so the WMMAs below still run on every lane or none)
+    if (a.selected && !__any(row_valid && key0 <= position && chosen_any(a, token, position, key0))) continue;
     const int page = a.page_table[key0 / a.page_size];
     const int offset = key0 % a.page_size;
 
@@ -145,7 +170,8 @@ __device__ void attention(const AttentionArguments& a) {
       float value = s[v] * a.scale;
       if (a.softcap > 0.0f) value = a.softcap * tanhf(value / a.softcap);
       const bool visible = row_valid && key < a.key_count && (!a.causal || key <= position) &&
-                           (a.window <= 0 || key > position - a.window);
+                           (a.window <= 0 || key > position - a.window) &&
+                           (!a.selected || chosen(a, token, position, key));
       p[v] = visible ? value : -INFINITY;
       block_max = fmaxf(block_max, p[v]);
     }
@@ -571,4 +597,130 @@ extern "C" __global__ void short_attention_f32(const float* q, const float* k, c
     running_max = new_max;
   }
   for (int i = 0, d = lane; d < D; ++i, d += 32) out[(row * heads + h) * D + d] = acc[i] / total;
+}
+
+// Each group's mean row: x [groups][rows][C] into out [groups][C], one thread
+// per output value.
+extern "C" __global__ void group_mean(const float* x, float* out, int groups, int rows, int columns) {
+  const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= (long long)groups * columns) return;
+  const long long g = i / columns, c = i % columns;
+  float sum = 0.0f;
+  for (int r = 0; r < rows; ++r) sum += x[(g * rows + r) * columns + c];
+  out[i] = sum / rows;
+}
+
+// Qwen Sparse Attention's choice of keys (Ops.selectKeyBlocks), one workgroup
+// of SELECT_THREADS per query token. The token at position p sees
+// (p + 1) / block_size complete blocks; it scores block b as the sum over its
+// heads of relu(q_h · k_b), times `scale`, into its row of `scores`, and keeps
+// the `budget` best. The scores are never negative, so their bits order as
+// unsigned integers: a radix select (8 bits a pass, from the top) finds the
+// budget-th score, then every block above it is kept and the blocks equal to
+// it in order, the earlier first, until the budget is spent.
+constexpr int SELECT_THREADS = 256, SELECT_DIMENSION = 128, SELECT_HEADS = 8;
+
+// select_key_blocks' scores, all the GPU at once: a wave per (token, block),
+// each lane four of the dimension's 128 values (rows read whole, q kept in
+// registers), the heads' dots summed across the wave. Tokens that see no
+// more blocks than the budget score nothing (every block is kept).
+extern "C" __global__ void __launch_bounds__(256)
+    score_key_blocks(const float* queries, const float* block_keys, float* scores, int heads, int query_start,
+                     int block_size, int budget, float scale, int stride) {
+  const int token = blockIdx.y, lane = threadIdx.x % 32;
+  const int block = blockIdx.x * 8 + threadIdx.x / 32;
+  const int complete = (query_start + token + 1) / block_size;
+  if (complete <= budget || block >= complete) return;
+  const float4 k = reinterpret_cast<const float4*>(block_keys + (long long)block * SELECT_DIMENSION)[lane];
+  float total = 0.0f;
+  for (int h = 0; h < heads; ++h) {
+    const float4 q = reinterpret_cast<const float4*>(
+        queries + ((long long)token * heads + h) * SELECT_DIMENSION)[lane];
+    float dot = q.x * k.x + q.y * k.y + q.z * k.z + q.w * k.w;
+    for (int offset = 16; offset > 0; offset /= 2) dot += __shfl_xor(dot, offset, 32);
+    total += fmaxf(dot, 0.0f);
+  }
+  if (lane == 0) scores[(long long)token * stride + block] = total * scale;
+}
+
+extern "C" __global__ void __launch_bounds__(SELECT_THREADS)
+    select_key_blocks(const float* queries, const float* block_keys, float* scores, unsigned* selected,
+                      int heads, int d, int query_start, int block_size, int budget, float scale, int words,
+                      int stride, int scored) {
+  __shared__ float q[SELECT_HEADS * SELECT_DIMENSION];
+  __shared__ unsigned histogram[256];
+  __shared__ int flags[SELECT_THREADS];
+  __shared__ unsigned prefix_bits, mask_bits;
+  __shared__ int wanted;
+  const int token = blockIdx.x, tid = threadIdx.x;
+  const int complete = (query_start + token + 1) / block_size;
+  unsigned* bits = selected + (long long)token * words;
+  for (int w = tid; w < words; w += SELECT_THREADS) bits[w] = 0u;
+  __syncthreads();
+  if (complete <= budget) {
+    for (int b = tid; b < complete; b += SELECT_THREADS) atomicOr(&bits[b / 32], 1u << (b % 32));
+    return;
+  }
+  float* row = scores + (long long)token * stride;
+  // `scored`: score_key_blocks has written the row
+  if (!scored) {
+  for (int i = tid; i < heads * d; i += SELECT_THREADS) q[i] = queries[(long long)token * heads * d + i];
+  __syncthreads();
+  for (int b = tid; b < complete; b += SELECT_THREADS) {
+    const float* k = block_keys + (long long)b * d;
+    float total = 0.0f;
+    for (int h = 0; h < heads; ++h) {
+      float dot = 0.0f;
+      for (int i = 0; i < d; ++i) dot += q[h * d + i] * k[i];
+      total += fmaxf(dot, 0.0f);
+    }
+    row[b] = total * scale;
+  }
+  }
+  if (tid == 0) {
+    prefix_bits = 0u;
+    mask_bits = 0u;
+    wanted = budget;
+  }
+  __syncthreads();
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    histogram[tid] = 0u;
+    __syncthreads();
+    const unsigned prefix = prefix_bits, mask = mask_bits;
+    for (int b = tid; b < complete; b += SELECT_THREADS) {
+      const unsigned v = __float_as_uint(row[b]);
+      if ((v & mask) == prefix) atomicAdd(&histogram[(v >> shift) & 255u], 1u);
+    }
+    __syncthreads();
+    if (tid == 0) {
+      int above = 0, digit = 255;
+      while (above + (int)histogram[digit] < wanted) above += histogram[digit--];
+      wanted -= above;
+      prefix_bits = prefix | ((unsigned)digit << shift);
+      mask_bits = mask | (255u << shift);
+    }
+    __syncthreads();
+  }
+  const unsigned threshold = prefix_bits;
+  const int ties = wanted;
+  for (int b = tid; b < complete; b += SELECT_THREADS)
+    if (__float_as_uint(row[b]) > threshold) atomicOr(&bits[b / 32], 1u << (b % 32));
+  // the ties, in order: an exclusive prefix count over each run of blocks
+  int taken = 0;
+  for (int first = 0; first < complete && taken < ties; first += SELECT_THREADS) {
+    const int b = first + tid;
+    const int tie = b < complete && __float_as_uint(row[b]) == threshold;
+    flags[tid] = tie;
+    __syncthreads();
+    for (int step = 1; step < SELECT_THREADS; step *= 2) {
+      const int add = tid >= step ? flags[tid - step] : 0;
+      __syncthreads();
+      flags[tid] += add;
+      __syncthreads();
+    }
+    const int before = flags[tid] - tie;
+    if (tie && taken + before < ties) atomicOr(&bits[b / 32], 1u << (b % 32));
+    taken += flags[SELECT_THREADS - 1];
+    __syncthreads();
+  }
 }

@@ -1,6 +1,6 @@
 package drift.runner.models
 
-import drift.runner.formats.GgufFile
+import drift.runner.formats.{FormatException, GgufFile}
 import drift.runner.ops.*
 import drift.runner.state.Sequence
 import drift.runner.tensor.*
@@ -184,6 +184,21 @@ final class HybridWeights(
   /** Tensors of one type stacked along a new first dimension, or joined along
     * their first when `join`.
     */
+  /** A GGUF matrix fused from several (llama.cpp's merged projections), cut
+    * back into its parts: `rows` of each, in the order the file holds them.
+    */
+  def split(name: String, rows: Int*): Seq[Tensor] = {
+    val fused = source(name)
+    if (fused.shape.dimensions.head != rows.sum)
+      throw new FormatException(
+        s"$name is ${fused.shape}; its parts take ${rows.mkString(" + ")} rows"
+      )
+    rows
+      .scanLeft(0L)(_ + _)
+      .zip(rows)
+      .map((first, count) => fused.rows(first, count))
+  }
+
   def stacked(names: Seq[String], join: Boolean = false): Tensor = {
     val first = source(names.head)
     val shape =
@@ -208,10 +223,37 @@ final class LinearAttentionWeights(
     h: String
 ) {
   private val rule = shape.deltaRule
-  val qkv: Tensor = weights(g + "attn_qkv.weight", h + "in_proj_qkv.weight")
-  val z: Tensor = weights(g + "attn_gate.weight", h + "in_proj_z.weight")
-  val a: Tensor = weights(g + "ssm_alpha.weight", h + "in_proj_a.weight")
-  val b: Tensor = weights(g + "ssm_beta.weight", h + "in_proj_b.weight")
+  private def fused(name: String) = weights.gguf && weights.source.has(g + name)
+
+  /** The projections, each its own matrix or, in newer GGUFs, merged in pairs:
+    * `attn_qkv_gate` (qkv then z) and `ssm_beta_alpha` (β then α).
+    */
+  val (qkv: Tensor, z: Tensor) =
+    if (fused("attn_qkv_gate.weight")) {
+      val Seq(qkv, z) = weights.split(
+        g + "attn_qkv_gate.weight",
+        shape.convChannels,
+        shape.valueWidth
+      )
+      (qkv, z)
+    } else
+      (
+        weights(g + "attn_qkv.weight", h + "in_proj_qkv.weight"),
+        weights(g + "attn_gate.weight", h + "in_proj_z.weight")
+      )
+  val (a: Tensor, b: Tensor) =
+    if (fused("ssm_beta_alpha.weight")) {
+      val Seq(b, a) = weights.split(
+        g + "ssm_beta_alpha.weight",
+        rule.valueHeads,
+        rule.valueHeads
+      )
+      (a, b)
+    } else
+      (
+        weights(g + "ssm_alpha.weight", h + "in_proj_a.weight"),
+        weights(g + "ssm_beta.weight", h + "in_proj_b.weight")
+      )
   val dtBias: Tensor = weights(g + "ssm_dt.bias", h + "dt_bias")
 
   /** `−exp(A_log)`: stored so in a GGUF, computed from transformers'. */
@@ -409,7 +451,8 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       deltaHistory: Option[Tensor],
       t: Long,
       w: BlockBuffers,
-      out: Tensor
+      out: Tensor,
+      into: Option[StreamsWrite] = None
   ): Unit = {
     def rows(tensor: Tensor) = tensor.rows(0, t)
     val (qkv, z, a, b) = (rows(w.qkv), rows(w.z), rows(w.a), rows(w.b))
@@ -444,12 +487,24 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       shape.rmsEpsilon,
       perHead
     )
-    ops.linear(core.view(t, shape.valueWidth), weights.out, out)
+    project(core.view(t, shape.valueWidth), weights.out, out, into)
+  }
+
+  /** The block's output projection, into the residual streams when given. */
+  private def project(
+      x: Tensor,
+      weight: Tensor,
+      out: Tensor,
+      into: Option[StreamsWrite]
+  ): Unit = into match {
+    case None          => ops.linear(x, weight, out)
+    case Some(streams) => ops.linearIntoStreams(x, weight, out, streams)
   }
 
   /** Gated attention with partial RoPE on `normed` into `out`, its keys and
     * values written to `cache` at `start`; `w.positions` holds the tokens'
-    * rotary positions.
+    * rotary positions. With a `selection`, each token sees only the keys it
+    * chose (Qwen Sparse Attention).
     */
   def fullAttention(
       weights: FullAttentionWeights,
@@ -459,7 +514,9 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       start: Int,
       t: Long,
       w: BlockBuffers,
-      out: Tensor
+      out: Tensor,
+      selection: Option[KeySelection] = None,
+      into: Option[StreamsWrite] = None
   ): Unit = {
     def rows(tensor: Tensor) = tensor.rows(0, t)
     val (heads, kvHeads, d) =
@@ -496,7 +553,8 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       start,
       start + t.toInt,
       attention,
-      attended
+      attended,
+      selection
     )
     ops.gated(
       Activation.Sigmoid,
@@ -504,7 +562,7 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       attended.view(t, heads * d),
       attended.view(t, heads * d)
     )
-    ops.linear(attended.view(t, heads * d), weights.o, out)
+    project(attended.view(t, heads * d), weights.o, out, into)
   }
 
   /** The routed experts and the gated shared expert on `normed`, summed into
@@ -516,17 +574,32 @@ final class HybridBlocks(ops: Ops, shape: HybridShape) {
       residual: Option[Tensor],
       t: Long,
       w: BlockBuffers,
-      out: Tensor
+      out: Tensor,
+      streams: Option[StreamsWrite] = None
+  ): Unit =
+    experts(weights.projections, normed, residual, t, w, out, streams)
+
+  /** `experts` on these projections (an MTP head's, some converted). */
+  def experts(
+      projections: ExpertProjections,
+      normed: Tensor,
+      residual: Option[Tensor],
+      t: Long,
+      w: BlockBuffers,
+      out: Tensor,
+      streams: Option[StreamsWrite]
   ): Unit = {
     val into = activations(t, w)
-    ops.expertOutputs(normed, weights.projections, into)
-    ops.moeCombine(
-      into.expertOut,
-      into.routeWeights,
-      Some(SharedExpert(into.sharedOut, normed, weights.sharedRouter)),
-      residual,
-      out
-    )
+    streams match {
+      case Some(target) if residual.isEmpty =>
+        ops.mixtureIntoStreams(normed, projections, into, out, target)
+      case _ =>
+        ops.expertOutputs(normed, projections, into)
+        val shared =
+          Some(SharedExpert(into.sharedOut, normed, projections.sharedRouter))
+        ops.moeCombine(into.expertOut, into.routeWeights, shared, residual, out)
+        streams.foreach(s => ops.streamsCombine(s.residual, out, s.writes))
+    }
   }
 
   /** The experts' activations for `t` tokens. */

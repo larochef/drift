@@ -396,6 +396,12 @@ object Syntax {
           val body = nodes(Set("endmacro"))
           closer("macro", at)
           Node.Macro(name, parameters.toSeq, body)
+        // transformers' mark of the assistant's tokens
+        // (`return_assistant_tokens_mask`): its body renders as it is
+        case "generation" =>
+          val body = nodes(Set("endgeneration"))
+          closer("generation", at)
+          Node.If(Seq(Expression.Constant(Value.Bool(true)) -> body), Nil)
         case "break"    => Node.Break
         case "continue" => Node.Continue
         case other      => fail(source, at, s"'$other' is not supported")

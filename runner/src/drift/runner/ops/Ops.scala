@@ -31,7 +31,108 @@ trait Ops
     * around a generation.
     */
   var onWork: () => Unit = () => ()
+
+  /** `linear`, its result also added to the residual streams (`streamsCombine`
+    * into `into.residual` with `into.writes`). One launch where the backend
+    * fuses them.
+    */
+  def linearIntoStreams(
+      x: Tensor,
+      weight: Tensor,
+      out: Tensor,
+      into: StreamsWrite
+  ): Unit = {
+    linear(x, weight, out)
+    streamsCombine(into.residual, out, into.writes)
+  }
+
+  /** `moeCombine` (no residual), its result also added to the residual streams
+    * as `linearIntoStreams` adds it.
+    */
+  def moeCombineIntoStreams(
+      expertOut: Tensor,
+      weights: Tensor,
+      shared: Option[SharedExpert],
+      out: Tensor,
+      into: StreamsWrite
+  ): Unit = {
+    moeCombine(expertOut, weights, shared, None, out)
+    streamsCombine(into.residual, out, into.writes)
+  }
+
+  /** The whole mixture of experts on `x`, its sum into `out` and into the
+    * residual streams: `expertOutputs`, then `moeCombineIntoStreams` with the
+    * shared expert gated over `x`. One launch past the routing where the
+    * backend fuses it.
+    */
+  def mixtureIntoStreams(
+      x: Tensor,
+      weights: ExpertProjections,
+      into: ExpertActivations,
+      out: Tensor,
+      streams: StreamsWrite
+  ): Unit = {
+    expertOutputs(x, weights, into)
+    moeCombineIntoStreams(
+      into.expertOut,
+      into.routeWeights,
+      Some(SharedExpert(into.sharedOut, x, weights.sharedRouter)),
+      out,
+      streams
+    )
+  }
+
+  /** A copy of `weight` cheaper to read, for products whose results only guide
+    * (an MTP head's drafts, which verification checks), or `weight` itself. The
+    * copy is the caller's to release when it is not `weight`.
+    */
+  def draftWeight(weight: Tensor): Tensor = weight
+
+  /** Whether hyper-connections of this shape (`streams` of `width`, a low rank
+    * of `lowRank`) run faster with Q8_0 products, the type the backend fuses
+    * them in.
+    */
+  def fusesHyperConnectionsInQ8(
+      streams: Int,
+      width: Long,
+      lowRank: Long
+  ): Boolean = false
+
+  /** A hyper-connection's read of the residual streams `x` (`[tokens, streams ×
+    * width]`): each stream RMS-normed with `norm` (plus `weightOffset`) into
+    * `normed`, the low-rank gate `gates = up · silu(down · normed / streams)`,
+    * then `out = mean_j sigmoid(gates_j) ⊙ normed_j` (`[tokens, width]`); and
+    * with `inject`, the write weights' logits `writes = inject · normed`. `low`
+    * and `gates` are scratch. Two launches where the backend fuses them.
+    */
+  def hyperConnection(
+      x: Tensor,
+      norm: Tensor,
+      epsilon: Float,
+      weightOffset: Float,
+      streams: Int,
+      down: Tensor,
+      up: Tensor,
+      inject: Option[(Tensor, Tensor)],
+      normed: Tensor,
+      low: Tensor,
+      gates: Tensor,
+      out: Tensor
+  ): Unit = {
+    groupRmsNorm(x, norm, streams, epsilon, weightOffset, normed)
+    linear(normed, down, low)
+    scaledActivation(Activation.Silu, 1f / streams, low, low)
+    linear(low, up, gates)
+    streamsMix(gates, normed, streams, out)
+    inject.foreach((weight, writes) => linear(normed, weight, writes))
+  }
 }
+
+/** Where a block's output joins residual streams: `residual` `[tokens, streams
+  * × width]` gains `2 sigmoid(writes[t, j] / streams)` times it in each stream
+  * (`writes` `[tokens, streams]`).
+  */
+final case class StreamsWrite(residual: Tensor, writes: Tensor)
 
 /** The shape and dtype rules both backends enforce, so a mistake fails the same
   * way on either.

@@ -7,19 +7,22 @@ import drift.runner.weights.WeightSource
 
 import java.nio.file.Path
 
-/** MiniMax H3's video VAE decoder (diffusers' `AutoencoderKLMiniMaxH3`,
-  * sd-cpp's `minimax_h3_vae.hpp`): a ViT over every latent voxel plus learned
-  * register tokens and a zero token, full attention with head RMS norms (no
-  * weights) and a rotate-half RoPE over the three axes normalized to [−1, 1),
-  * layer-scaled residuals, a SwiGLU MLP (`w1` holds [gate; value]); each token
-  * expands to 4 frames of 16 × 16 pixels. The released recipe decodes in
-  * temporal chunks of 7 latent frames (5 new, 2 of overlap, their frames
-  * cross-faded) and spatial tiles of `tilePixels` overlapping by at least
-  * `tileOverlap`, blended; the frames are ImageNet-normalized RGB, brought back
-  * to [0, 1].
-  *   - The latents come normalized: their statistics, `post_quant_conv` and the
-  *     embedding fold into one affine at load, its inputs padded to 32 channels
-  *     for the kernels.
+/** MiniMax H3's VAE decoders (diffusers' `AutoencoderKLMiniMaxH3` and
+  * `AutoencoderKLMiniMaxH3Image`, sd-cpp's `minimax_h3_vae.hpp`): a ViT over
+  * every latent voxel plus learned register tokens and a zero token, full
+  * attention with head RMS norms (no weights) and a rotate-half RoPE over the
+  * axes normalized to [−1, 1), layer-scaled residuals, a SwiGLU MLP (`w1` holds
+  * [gate; value]). The video VAE's token expands to 4 frames of 16 × 16 pixels,
+  * its RoPE over (t, h, w) on 48 of a head's 64 values; MiniMax-H3-Image's to
+  * one 16 × 16 block, its RoPE over (h, w) on 32 — the file's `proj_out` says
+  * which. The released recipe decodes a video in temporal chunks of 7 latent
+  * frames (5 new, 2 of overlap, their frames cross-faded), a picture whole;
+  * both in spatial tiles of `tilePixels` overlapping by at least `tileOverlap`,
+  * blended; the pixels are ImageNet-normalized RGB, brought back to [0, 1].
+  *   - The latents come normalized: their statistics (the file's, else the
+  *     released ones, which the image VAE's file does not carry),
+  *     `post_quant_conv` and the embedding fold into one affine at load, its
+  *     inputs padded to 32 channels for the kernels.
   *   - The fused qkv holds each head's q, k and v in turn; they are regrouped
   *     at load.
   */
@@ -49,10 +52,18 @@ final class MiniMaxH3Vae private (
   private val outputs = dimensions("decoder.proj_out.weight").head
   private val Epsilon = 1e-5f
 
-  /** The pixels a token becomes: 3 channels × 4 frames × 16 × 16. */
-  val Frames = 4
+  /** The pixels a token becomes: 3 channels × `Frames` × 16 × 16, 4 frames for
+    * the video VAE, one for the image VAE.
+    */
   val Patch = 16
-  require(outputs == 3 * Frames * Patch * Patch, s"proj_out gives $outputs")
+  val Frames: Int = outputs / (3 * Patch * Patch)
+  require(
+    outputs == 3 * Frames * Patch * Patch && (Frames == 1 || Frames == 4),
+    s"proj_out gives $outputs"
+  )
+
+  /** The rotary axes: (t, h, w) for a video, (h, w) for a picture. */
+  private val Axes = if (Frames == 1) 2 else 3
 
   /** Latent channels as the embedding reads them: whole blocks of 32. */
   private val paddedChannels = (latentChannels + 31) / 32 * 32
@@ -62,8 +73,7 @@ final class MiniMaxH3Vae private (
     */
   private val (embedding, embeddingBias) = {
     val c = latentChannels
-    val mean = weights.hostFloats("latents_mean")
-    val std = weights.hostFloats("latents_std")
+    val (mean, std) = MiniMaxH3Vae.latentStatistics(source, weights.hostFloats)
     val post = weights.hostFloats("post_quant_conv.weight") // [c, c]
     val postBias = weights.hostFloats("post_quant_conv.bias")
     val embed = weights.hostFloats("decoder.x_embedder.weight") // [width, c]
@@ -169,10 +179,12 @@ final class MiniMaxH3Vae private (
       ops.fromFloats(Shape.of(HeadDimension), Array.fill(HeadDimension)(1f))
     )
 
-  /** RoPE: 8 frequencies per axis over 48 of each head's 64 values. */
-  private val RopeFrequencies = HeadDimension * 3 / 4 / 6
+  /** RoPE: 8 frequencies per axis, over 48 of each head's 64 values for the
+    * three axes of a video, 32 for the two of a picture.
+    */
+  private val RopeFrequencies = 8
   private val inverseFrequencies = Array.tabulate(RopeFrequencies)(i =>
-    1 / math.pow(100, i * 6.0 / (HeadDimension * 3 / 4))
+    1 / math.pow(100, i.toDouble / RopeFrequencies)
   )
   private val attention = Attention(
     (1 / math.sqrt(HeadDimension)).toFloat,
@@ -207,14 +219,17 @@ final class MiniMaxH3Vae private (
     val pixels: Tensor = flat(patches.toLong * outputs)
     val cache: KvCache = page(tokens, heads, HeadDimension)
     val pageTable: Tensor = onePage()
-    // the rotary angles: the voxels' (t, h, w), each in [−1, 1), then the
-    // registers and the zero token at 0
-    private val pairs = 3 * RopeFrequencies
+    // the rotary angles: the voxels' (t, h, w), or (h, w) for a picture, each
+    // in [−1, 1), then the registers and the zero token at 0
+    private val pairs = Axes * RopeFrequencies
     private val angles = Array.tabulate(tokens * pairs) { i =>
       val (token, pair) = (i / pairs, i % pairs)
       if (token >= patches) 0.0
       else {
-        val (axis, frequency) = (pair / RopeFrequencies, pair % RopeFrequencies)
+        val (axis, frequency) = (
+          pair / RopeFrequencies + 3 - Axes,
+          pair % RopeFrequencies
+        )
         val (index, size) = axis match {
           case 0 => (token / (height * widthLatents), frames)
           case 1 => (token / widthLatents % height, height)
@@ -545,6 +560,42 @@ final class MiniMaxH3Vae private (
     overlap.foreach(last => (0 until frameOverlap).foreach(emit(last, _)))
   }
 
+  /** Decodes the normalized latents of a picture (`[h, w, C]`, the image VAE):
+    * `[16h, 16w, 3]` RGB in [0, 1], tiled and blended as released.
+    */
+  def decodePicture(
+      latents: Array[Float],
+      height: Int,
+      widthLatents: Int
+  ): Array[Float] = {
+    require(Frames == 1, "decodePicture: this is MiniMax H3's video VAE")
+    require(
+      latents.length == height * widthLatents * latentChannels,
+      s"${latents.length} latent values for $height × $widthLatents × $latentChannels"
+    )
+    val values = decodeClip(latents, 1, height, widthLatents)
+    Array.tabulate(values.length) { i =>
+      val c = i % 3
+      math.max(
+        0f,
+        math.min(
+          1f,
+          values(i) * MiniMaxH3Vae.PixelStd(c) + MiniMaxH3Vae.PixelMean(c)
+        )
+      )
+    }
+  }
+
+  /** How many tiles decoding a picture of `height` × `widthLatents` latents
+    * takes: the calls `onTile` gets.
+    */
+  def pictureTiles(height: Int, widthLatents: Int): Int =
+    VaeTiles.split(height * Patch, tilePixels, tileOverlap, Patch)._1.size *
+      VaeTiles
+        .split(widthLatents * Patch, tilePixels, tileOverlap, Patch)
+        ._1
+        .size
+
   /** How many frames `decode` gives for `frames` latent frames. */
   def frameCount(frames: Int): Int = {
     val tokens = frames + 3
@@ -569,6 +620,48 @@ object MiniMaxH3Vae {
   val PixelMean: Array[Float] = Array(0.485f, 0.456f, 0.406f)
   val PixelStd: Array[Float] = Array(0.229f, 0.224f, 0.225f)
 
+  /** The latent statistics MiniMax H3's VAEs were released with (the video
+    * VAE's file records them, the image VAE's only its config).
+    */
+  val LatentMean: Array[Float] = Array(
+    0.858090341091156f, -0.9606591463088989f, 1.0661640167236328f,
+    -0.5090325474739075f, -0.2727581858634949f, -1.3675414323806763f,
+    -0.2553254961967468f, -0.26907554268836975f, -0.5376840829849243f,
+    -0.0464097298681736f, 0.6657370328903198f, 0.19690127670764923f,
+    -0.5460608005523682f, -0.4035342037677765f, -0.23683024942874908f,
+    0.25928452610969543f, -0.30133944749832153f, 0.211341992020607f,
+    -1.1206848621368408f, 0.3581933379173279f, -0.04225143790245056f,
+    0.2604829967021942f, 0.22864092886447906f, 0.7056031823158264f
+  )
+  val LatentStd: Array[Float] = Array(
+    1.2223774194717407f, 1.2767263650894165f, 1.6831774711608887f,
+    1.7549455165863037f, 1.5636216402053833f, 2.194143533706665f,
+    0.9653137922286987f, 1.0569885969161987f, 0.841948926448822f,
+    0.7729952931404114f, 1.8955937623977661f, 0.946841835975647f,
+    0.7996809482574463f, 0.44988900423049927f, 0.7197399735450745f,
+    0.6936293244361877f, 2.961095094680786f, 2.7694199085235596f,
+    3.0496184825897217f, 2.1088054180145264f, 3.276226282119751f,
+    3.1627357006073f, 2.2816812992095947f, 2.6127843856811523f
+  )
+
+  /** The latents' mean and standard deviation: the file's, else the released
+    * ones (for 24 latent channels).
+    */
+  def latentStatistics(
+      source: WeightSource,
+      read: String => Array[Float]
+  ): (Array[Float], Array[Float]) =
+    if (source.has("latents_mean"))
+      (read("latents_mean"), read("latents_std"))
+    else {
+      val channels = source.shape("quant_conv.weight").dimensions.head.toInt / 2
+      require(
+        channels == LatentMean.length,
+        s"a MiniMax H3 VAE of $channels latent channels records no latent statistics"
+      )
+      (LatentMean, LatentStd)
+    }
+
   def holds(source: WeightSource): Boolean =
     source.has("decoder.x_embedder.weight") && source.has(
       "decoder.register_tokens"
@@ -586,7 +679,7 @@ object MiniMaxH3Vae {
     val source = WeightSource.open(ops, path)
     try {
       if (!holds(source))
-        throw new FormatException(s"$path is no MiniMax H3 video VAE")
+        throw new FormatException(s"$path is no MiniMax H3 VAE")
       new MiniMaxH3Vae(ops, source, tilePixels, tileOverlap)
     } catch {
       case error: Throwable =>

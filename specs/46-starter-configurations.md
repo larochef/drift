@@ -13,7 +13,7 @@ missing runtime or download is offered in place of the launch.
   `~/.config/drift/run-configurations/` **once**: unlike architectures and
   models, whose reference stays authoritative, a starter is an ordinary
   configuration from the moment it lands — edited, deleted, never rewritten
-  or brought back. An id a user configuration already holds is skipped. Nine
+  or brought back. An id a user configuration already holds is skipped. Ten
   starters, seeded on the upstream engine (sd-cpp or llama.cpp, which run
   everywhere) and moved to the drift runner wherever it is available — the
   runner is the default wherever it is:
@@ -24,10 +24,16 @@ missing runtime or download is offered in place of the launch.
   - `starter-moss-image` — MOSS-Image SFT, Q8_0 (leejet's GGUF), with
     Qwen3.5-9B Q8_0 (unsloth's), OpenMOSS's Qwen3.5 `tokenizer.json` and the
     FLUX.2 VAE
+  - `starter-minimax-h3-image` — MiniMax-H3-Image, Q8_0 (unsloth's GGUF),
+    with MiniMax H3's Qwen3-VL-32B text encoder (unsloth's Q4_K_M, which
+    carries the vision tower, so it edits) and the image VAE (ComfyUI's)
   - `starter-qwen-image-2.1` — Qwen Image 2.1, Q4_K, with the vision projector
     so it edits too
   - `starter-minimax-h3` — MiniMax H3, with the audio VAE
   - `starter-pid-flux2` — PiD 1.5, FLUX.2, 1024 → 4096 in 4 steps
+  - `starter-qwen4-35b-a3b` — Qwen 4 35B-A3B, unsloth's UD-Q4_K_XL (two
+    files: the model with its MTP layer, and the n-gram table), with the F16
+    vision projector
   - `starter-qwen3.6-35b-a3b` — Qwen 3.6 35B-A3B, UD-Q4_K_XL MTP build with
     its vision projector (MTP and vision together need llama.cpp b9240+)
   - `starter-flux3-prompt-upsampler` — FLUX 3's prompt upsampler (BFL's

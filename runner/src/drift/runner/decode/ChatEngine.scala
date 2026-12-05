@@ -84,7 +84,8 @@ final class ChatEngine(
     tokenizer: Tokenizer,
     template: ChatTemplate,
     specialVariables: Map[String, ujson.Value],
-    ends: Set[Int]
+    ends: Set[Int],
+    sampling: SamplingDefaults
   ) = {
     val (file, mapped) = Gguf.open(modelPath)
     try {
@@ -116,9 +117,15 @@ final class ChatEngine(
             "<end_of_turn>",
             "<|return|>"
           ).flatMap(tokenizer.id)).toSet
-      (tokenizer, template, variables, ends)
+      (tokenizer, template, variables, ends, SamplingDefaults.fromGguf(file))
     } finally mapped.close()
   }
+
+  /** The chat template's source, as llama-server's `/props` gives it. */
+  def chatTemplate: String = template.source
+
+  /** The sampling a request that names none gets. */
+  def samplingDefaults: SamplingDefaults = sampling
 
   private val generator = new Generator(
     ops,

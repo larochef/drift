@@ -8,16 +8,17 @@ import drift.runner.weights.WeightSource
 
 import java.nio.file.Path
 
-/** Qwen 3.8 Flash Next (GGUF `qwen4exp`, transformers `qwen4_exp`): Qwen
-  * 3.5/3.6's hybrid blocks (with sigmoid-gated DeltaNet norms) over a residual
-  * of `streams` copies of the hidden state. Each block reads the streams
-  * through a hyper-connection (a per-stream norm, a low-rank sigmoid mix, and
-  * per-stream write weights) instead of a norm, and the head reads them through
-  * one more, with no final norm. Before the `pleLayer`, the n-gram embedding
-  * (PLE) adds rows hashed from each token and its predecessors, gated per
-  * stream and passed through a dilated causal convolution. Its full attention
-  * is Qwen Sparse Attention, dense up to its indexer's budget (2048 tokens),
-  * which is all the runner does so far. Text only.
+/** Qwen 3.8 Flash Next and Qwen 4 (GGUF `qwen4exp`, transformers `qwen4_exp`
+  * and `qwen4_moe`, the same model): Qwen 3.5/3.6's hybrid blocks (with
+  * sigmoid-gated DeltaNet norms) over a residual of `streams` copies of the
+  * hidden state. Each block reads the streams through a hyper-connection (a
+  * per-stream norm, a low-rank sigmoid mix, and per-stream write weights)
+  * instead of a norm, and the head reads them through one more, with no final
+  * norm. Before the `pleLayer`, the n-gram embedding (PLE) adds rows hashed
+  * from each token and its predecessors, gated per stream and passed through a
+  * dilated causal convolution. Its full attention is Qwen Sparse Attention when
+  * the weights carry an `indexer`: each token attends to the blocks of keys its
+  * indexer scores best, within a budget, and to its own incomplete block.
   */
 final case class Qwen4ExpConfig(
     layers: Int,
@@ -32,8 +33,27 @@ final case class Qwen4ExpConfig(
     /** The n-gram embedding's row width (its heads' rows join into `hidden`).
       */
     pleHeadDimension: Int,
-    pleConvTaps: Int
+    pleConvTaps: Int,
+    /** None: dense attention (a GGUF whose `compress_ratios` are 0). */
+    indexer: Option[IndexerShape]
 )
+
+/** Qwen Sparse Attention's indexer: `heads` query heads of `dimension` over one
+  * key head, keys pooled by blocks of `blockSize`, `budget` tokens' worth of
+  * blocks kept per query.
+  */
+final case class IndexerShape(
+    heads: Int,
+    dimension: Int,
+    blockSize: Int,
+    budget: Int
+) {
+  if (blockSize <= 1 || budget % blockSize != 0)
+    throw new FormatException(
+      s"an indexer budget of $budget tokens in blocks of $blockSize"
+    )
+  def budgetBlocks: Int = budget / blockSize
+}
 
 object Qwen4ExpConfig {
 
@@ -48,9 +68,20 @@ object Qwen4ExpConfig {
       .get(key("nextn_predict_layers"))
       .fold(0)(_ => int("nextn_predict_layers"))
     val interval = int("full_attention_interval")
+    val fullAttention = (0 until layers).map(i => (i + 1) % interval == 0)
+    // the full layers' block size, 0 for none (one size for all, as llama.cpp)
+    val ratios =
+      if (file.metadata.contains(key("attention.compress_ratios")))
+        file.longs(key("attention.compress_ratios")).map(_.toInt)
+      else Nil
+    val blockSizes = ratios.filter(_ > 0).distinct
+    if (blockSizes.size > 1)
+      throw new FormatException(
+        s"${file.source}: blocks of ${blockSizes.mkString(", ")} keys in one model"
+      )
     Qwen4ExpConfig(
       layers = layers,
-      fullAttention = (0 until layers).map(i => (i + 1) % interval == 0),
+      fullAttention = fullAttention,
       vocabulary = vocabulary,
       blocks = HybridShape(
         hidden = int("embedding_length"),
@@ -91,7 +122,15 @@ object Qwen4ExpConfig {
         offsets = file.longs(key("ple.head_offsets")).toVector
       ),
       pleHeadDimension = int("embedding_length_per_layer_input"),
-      pleConvTaps = int("ple.conv_kernel")
+      pleConvTaps = int("ple.conv_kernel"),
+      indexer = blockSizes.headOption.map(size =>
+        IndexerShape(
+          heads = int("attention.indexer.head_count"),
+          dimension = int("attention.indexer.key_length"),
+          blockSize = size,
+          budget = int("attention.indexer.top_k")
+        )
+      )
     )
   }
 
@@ -117,6 +156,10 @@ object Qwen4ExpConfig {
       case value             => value.num.toInt
     }
     val pleDimension = intOr("ple_embed_dim", shape.hidden)
+    if (intOr("indexer_kv_heads", 1) != 1)
+      throw new FormatException(
+        s"${config.source}: an indexer of ${config.int("indexer_kv_heads")} key heads"
+      )
     Qwen4ExpConfig(
       layers = layers,
       fullAttention =
@@ -136,7 +179,16 @@ object Qwen4ExpConfig {
         pleIndex = 0
       ),
       pleHeadDimension = pleDimension / ((ngramSize - 1) * headsPerNgram),
-      pleConvTaps = intOr("ple_conv_kernel_size", 4)
+      pleConvTaps = intOr("ple_conv_kernel_size", 4),
+      // transformers' attention always runs its indexer
+      indexer = Some(
+        IndexerShape(
+          heads = config.int("indexer_n_heads"),
+          dimension = config.int("indexer_head_dim"),
+          blockSize = config.int("indexer_compress_ratio"),
+          budget = config.int("indexer_budget")
+        )
+      )
     )
   }
 }
@@ -229,20 +281,114 @@ final class Qwen4Exp private (
       g: String,
       h: String,
       writes: Boolean,
-      val normOffset: Float
+      val normOffset: Float,
+      /** Its products made Q8_0 (the kernels fused for it): the MTP head's,
+        * whose drafts only move acceptance, never the output, and a GGUF's that
+        * stores them wider (BF16) when the backend fuses their shape: most of
+        * its products are already quantized.
+        */
+      asQ8: Boolean = false
   ) {
     val norm: Tensor =
       from(g + "_norm.weight", h + "hc_norm.weight").view(wide)
-    val down: Tensor =
-      from(g + "_down.weight", h + "input_mix_weight_down.weight")
-    val up: Tensor = from(g + "_up.weight", h + "input_mix_weight_up.weight")
-    val inject: Option[Tensor] = Option.when(writes)(
-      from(g + "_inject.weight", h + "block_inject_weight.weight")
+    // newer GGUFs merge the down projection and the write weights
+    private val merged = from.gguf && from.source.has(g + "_down_inject.weight")
+    private val parts =
+      Option.when(merged)(
+        from.split(
+          g + "_down_inject.weight",
+          config.lowRank,
+          if (writes) streams else 0
+        )
+      )
+    val down: Tensor = q8(
+      parts.fold(
+        from(g + "_down.weight", h + "input_mix_weight_down.weight")
+      )(_.head)
     )
+    val up: Tensor =
+      q8(from(g + "_up.weight", h + "input_mix_weight_up.weight"))
+    val inject: Option[Tensor] = Option.when(writes)(
+      q8(
+        parts.fold(
+          from(g + "_inject.weight", h + "block_inject_weight.weight")
+        )(_(1))
+      )
+    )
+
+    private def q8(weight: Tensor): Tensor =
+      if (asQ8) requantizeQ8(weight) else weight
+  }
+
+  /** `weight` as Q8_0, converted from the mapped file (the kernels fused for
+    * Q8_0 then serve it, rows of whole 256s), or `weight` itself when it is
+    * Q8_0, not mapped or of other rows.
+    */
+  private def requantizeQ8(weight: Tensor): Tensor = weight.storage match {
+    case Storage.Registered(host, _)
+        if weight.dtype != GgmlQuants.Q8_0 &&
+          weight.shape.last % 256 == 0 =>
+      val count = weight.shape.elementCount.toInt
+      val values = weight.dtype.decode(
+        host.asSlice(weight.byteOffset, weight.byteSize),
+        count
+      )
+      val converted = ops.fromBytes(
+        GgmlQuants.Q8_0,
+        weight.shape,
+        GgmlQuants.Q8_0.encode(values)
+      )
+      requantized += converted
+      converted
+    case _ => weight
+  }
+
+  /** Weights converted at load, released with the model. */
+  private val requantized =
+    scala.collection.mutable.ArrayBuffer.empty[Tensor]
+
+  /** A full-attention layer's indexer: its query and key projections and their
+    * norms (folded to `1 + w` in a GGUF). transformers fuses the two
+    * projections (`index_qk_proj`, the queries first).
+    */
+  final private class IndexerWeights(
+      from: HybridWeights,
+      g: String,
+      h: String,
+      indexer: IndexerShape
+  ) {
+    val (query: Tensor, key: Tensor) =
+      if (from.gguf)
+        (
+          from.source(g + "indexer.q_proj.weight"),
+          from.source(g + "indexer.k_proj.weight")
+        )
+      else {
+        val Seq(query, key) = from.split(
+          h + "indexer.index_qk_proj.weight",
+          indexer.heads * indexer.dimension,
+          indexer.dimension
+        )
+        (query, key)
+      }
+    val queryNorm: Tensor =
+      from(g + "indexer.q_norm.weight", h + "indexer.q_layernorm.weight")
+    val keyNorm: Tensor =
+      from(g + "indexer.k_norm.weight", h + "indexer.k_layernorm.weight")
   }
 
   private def trunkConnection(g: String, h: String, writes: Boolean) =
-    new HyperConnection(weights, g, h, writes, shape.normOffset)
+    new HyperConnection(
+      weights,
+      g,
+      h,
+      writes,
+      shape.normOffset,
+      asQ8 = gguf && fusedInQ8
+    )
+
+  private lazy val fusedInQ8 =
+    ops.fusesHyperConnectionsInQ8(streams, shape.hidden, config.lowRank)
 
   final private class NgramEmbedding(g: String, h: String) {
     val table: Tensor =
@@ -284,6 +430,10 @@ final class Qwen4Exp private (
       Option.when(config.fullAttention(i))(
         new FullAttentionWeights(weights, g, h + "self_attn.")
       )
+    val indexer: Option[IndexerWeights] =
+      config.indexer
+        .filter(_ => config.fullAttention(i))
+        .map(new IndexerWeights(weights, g, h + "self_attn.", _))
     val experts = new ExpertWeights(weights, shape, g, h + "mlp.")
     val ngrams: Option[NgramEmbedding] =
       Option.when(config.pleLayer.contains(i))(
@@ -298,7 +448,7 @@ final class Qwen4Exp private (
     trunkConnection("output_hc", "model.hyper_connection_mixer.", false)
   private val stack = (0 until config.layers).map(new Layer(_))
 
-  /** The MTP head, from its own file with GGUF names (llama.cpp's PR #28243):
+  /** The MTP head, from its own file or the model's, with GGUF names:
     * `blk.<n>.nextn.` norms and join, one full-attention layer with its
     * hyper-connections and experts, and its own stream mixer
     * (`nextn.hc_head_*`, or `output_hc_*` in heads exported alone). The
@@ -311,14 +461,26 @@ final class Qwen4Exp private (
       .collectFirst { case JoinName(prefix) => prefix }
       .getOrElse(throw new FormatException("the draft model has no MTP layer"))
     private def connection(name: String, writes: Boolean) =
-      new HyperConnection(from, name, name, writes, 0f)
+      new HyperConnection(from, name, name, writes, 0f, asQ8 = true)
     val embeddingNorm: Tensor = from(g + "nextn.enorm.weight", "")
     val hiddenNorm: Tensor = from(g + "nextn.hnorm.weight", "").view(wide)
     val join: Tensor = from(g + "nextn.eh_proj.weight", "")
     val attentionMix = connection(g + "hc_attn", writes = true)
     val expertsMix = connection(g + "hc_ffn", writes = true)
     val full = new FullAttentionWeights(from, g, "")
-    val experts = new ExpertWeights(from, shape, g, "")
+    val indexer: Option[IndexerWeights] = config.indexer
+      .filter(_ => from.source.has(g + "indexer.q_proj.weight"))
+      .map(new IndexerWeights(from, g, "", _))
+    private val experts = new ExpertWeights(from, shape, g, "")
+
+    /** Its experts with the shared one made Q8_0 (the one-launch mixture's
+      * shared type): its drafts only move acceptance, never the output.
+      */
+    val projections: ExpertProjections = experts.projections.copy(
+      sharedGate = requantizeQ8(experts.projections.sharedGate),
+      sharedUp = requantizeQ8(experts.projections.sharedUp),
+      sharedDown = requantizeQ8(experts.projections.sharedDown)
+    )
     val headMix =
       if (from.source.has(g + "nextn.hc_head_norm.weight"))
         connection(g + "nextn.hc_head", writes = false)
@@ -327,7 +489,16 @@ final class Qwen4Exp private (
 
   private val draftWeights =
     draftSource.map(new HybridWeights(ops, _, gguf = true))
-  private val prediction = draftWeights.map(new Prediction(_))
+
+  /** A GGUF may carry the MTP layer itself, after the model's layers. */
+  private val prediction =
+    draftWeights
+      .orElse(
+        Option.when(
+          gguf && source.names.exists(_.endsWith(".nextn.eh_proj.weight"))
+        )(weights)
+      )
+      .map(new Prediction(_))
 
   /** The MTP head's blocks: its norms are folded whatever the model's are. */
   private val draftBlocks =
@@ -346,6 +517,16 @@ final class Qwen4Exp private (
     config.fullAttention.scanLeft(0)((n, full) => if (full) n else n + 1)
   private val ngramStates = 2 * config.fullAttention.count(!_)
 
+  /** Which of the sequence's positional tables each indexed layer's keys are:
+    * its raw keys by position, then its pooled keys by block; the MTP layer's
+    * last.
+    */
+  private val indexerTables =
+    stack
+      .map(_.indexer.isDefined)
+      .scanLeft(0)((n, has) => if (has) n + 2 else n)
+  private val draftIndexerTable = indexerTables.last
+
   def newSequence(context: Int, pageSize: Int): Sequence =
     new Sequence(
       ops,
@@ -363,7 +544,16 @@ final class Qwen4Exp private (
             Shape.of((config.pleConvTaps - 1) * config.hash.ngramSize, wide),
             Shape.of(config.hash.kept)
           )
+        ),
+      config.indexer.toSeq.flatMap { indexer =>
+        val tables = Seq(
+          Shape.of(context, indexer.dimension),
+          Shape.of(context / indexer.blockSize + 1, indexer.dimension)
         )
+        val layers = stack.count(_.indexer.isDefined) +
+          prediction.count(_.indexer.isDefined)
+        (0 until layers).flatMap(_ => tables)
+      }
     )
 
   /** Activations for up to `capacity` tokens and logits for `logitRows`,
@@ -402,6 +592,28 @@ final class Qwen4Exp private (
     val convolved: Tensor = f32(wide)
     // the MTP head: each stream's embedding and hidden halves side by side
     val joined: Tensor = f32(2 * wide)
+    // the indexer: its queries and raw keys, the blocks a run completes (as
+    // many as its tokens, at most) and their rotary positions
+    private val (indexerWidth, indexerDimension) =
+      config.indexer.fold((1L, 1L))(i =>
+        (i.heads.toLong * i.dimension, i.dimension.toLong)
+      )
+    val indexerQueries: Tensor = f32(indexerWidth)
+    val indexerRotated: Tensor = f32(indexerWidth)
+    val indexerKeys: Tensor = f32(indexerDimension)
+    val pooled: Tensor = f32(indexerDimension)
+    private val blockPositionRows: Tensor = allocate(DType.I32, 3)
+    def blockPositions(blocks: Long): Tensor =
+      shape.ropeSections.positionsPerToken match {
+        case 1    => blockPositionRows.view(3L * capacity).prefix(blocks)
+        case axes => blockPositionRows.view(3L * capacity).prefix(axes, blocks)
+      }
+
+    /** The blocks (first, count) whose positions `blockPositions` holds: every
+      * indexed layer of a run completes the same blocks, and a write from the
+      * host waits for the GPU, so the first layer writes them for all.
+      */
+    var blockPositionsHeld = Option.empty[(Int, Int)]
     val logits: Tensor =
       buffers.allocate(DType.F32, Shape.of(logitRows, config.vocabulary))
     def release(): Unit = {
@@ -453,6 +665,7 @@ final class Qwen4Exp private (
     val t = count.toLong
     def rows(tensor: Tensor) = tensor.rows(0, t)
     val history = Option.when(keepHistory)(sequence.history(count))
+    w.blockPositionsHeld = None
     ops.writeInts(rows(w.tokens), ids)
     ops.writeInts(
       w.blocks.positions(t),
@@ -478,6 +691,8 @@ final class Qwen4Exp private (
       )
       val index = recurrentIndex(i)
       val (mixed, projected) = (rows(w.mixed), rows(w.projected))
+      // each block's output joins the streams as its last kernel writes it
+      val into = Some(StreamsWrite(residual, rows(w.writes)))
       mix(layer.attentionMix, t, w)
       for (linear <- layer.linear)
         blocks.linearAttention(
@@ -489,9 +704,22 @@ final class Qwen4Exp private (
           history.map(_(2 * index + 1)),
           t,
           w.blocks,
-          projected
+          projected,
+          into
         )
-      for (full <- layer.full)
+      for (full <- layer.full) {
+        val selection = layer.indexer.flatMap(
+          select(
+            _,
+            shape.normOffset,
+            mixed,
+            sequence,
+            indexerTables(i),
+            start,
+            t,
+            w
+          )
+        )
         blocks.fullAttention(
           full,
           mixed,
@@ -500,12 +728,13 @@ final class Qwen4Exp private (
           start,
           t,
           w.blocks,
-          projected
+          projected,
+          selection,
+          into
         )
-      ops.streamsCombine(residual, projected, rows(w.writes))
+      }
       mix(layer.expertsMix, t, w)
-      blocks.experts(layer.experts, mixed, None, t, w.blocks, projected)
-      ops.streamsCombine(residual, projected, rows(w.writes))
+      blocks.experts(layer.experts, mixed, None, t, w.blocks, projected, into)
     }
     lastHidden = Some(residual)
     mix(outputMix, t, w)
@@ -521,6 +750,123 @@ final class Qwen4Exp private (
     }
   }
 
+  /** The indexer's rotary embedding: the attention's, on its narrower heads. */
+  private val indexerRope = Rope(
+    shape.ropeTheta,
+    shape.rotaryDimensions,
+    RopeLayout.Neox,
+    shape.ropeSections
+  )
+
+  /** Each token's chosen blocks, the buffer grown as runs need. */
+  private var selectionBuffer = Option.empty[Tensor]
+
+  private def selectionBits(t: Long, words: Int): Tensor = {
+    val needed = t * words
+    val buffer = selectionBuffer
+      .filter(_.shape.elementCount >= needed)
+      .getOrElse {
+        selectionBuffer.foreach(ops.release)
+        val grown = ops.allocate(DType.I32, Shape.of(needed))
+        selectionBuffer = Some(grown)
+        grown
+      }
+    buffer.prefix(t, words.toLong)
+  }
+
+  /** Qwen Sparse Attention's indexer for `t` tokens at `start` (`mixed`, the
+    * layer's input): their raw keys go to the sequence's table `table` by
+    * position, and each block they complete is pooled (the mean of its raw
+    * keys), normed and turned at its first token's position into table
+    * `table + 1`. Once a token sees more complete blocks than the budget, each
+    * token's queries, normed and turned, choose its blocks; before that every
+    * token sees every key and there is no choice to make.
+    */
+  private def select(
+      indexer: IndexerWeights,
+      normOffset: Float,
+      mixed: Tensor,
+      sequence: Sequence,
+      table: Int,
+      start: Int,
+      t: Long,
+      w: Workspace
+  ): Option[KeySelection] = {
+    val sparse = config.indexer.get
+    val (heads, d, size) =
+      (sparse.heads.toLong, sparse.dimension.toLong, sparse.blockSize)
+    def rows(tensor: Tensor) = tensor.rows(0, t)
+    val (rawKeys, blockKeys) =
+      (sequence.positional(table), sequence.positional(table + 1))
+    val (queries, keys) = (rows(w.indexerQueries), rows(w.indexerKeys))
+    val end = start + t.toInt
+    // blocks first until last are complete now, and were not before
+    val (first, last) = (start / size, end / size)
+    // the queries only choose once there is a choice to make
+    val choosing = last > sparse.budgetBlocks
+    if (choosing)
+      ops.linears(mixed, Seq(indexer.query, indexer.key), Seq(queries, keys))
+    else ops.linear(mixed, indexer.key, keys)
+    ops.copy(keys, rawKeys.rows(start, t))
+    val count = last - first
+    if (count > 0) {
+      val pooled = w.pooled.rows(0, count)
+      ops.groupMean(
+        rawKeys
+          .rows(first.toLong * size, count.toLong * size)
+          .view(count, size, d),
+        pooled
+      )
+      ops.rmsNorm(pooled, indexer.keyNorm, shape.rmsEpsilon, normOffset, pooled)
+      val axes = shape.ropeSections.positionsPerToken
+      val positions = w.blockPositions(count)
+      if (!w.blockPositionsHeld.contains((first, count))) {
+        val slots = sequence.positions(first * size, count * size, axes)
+        ops.writeInts(
+          positions,
+          Array.tabulate(axes * count)(i =>
+            slots((i / count) * count * size + (i % count) * size)
+          )
+        )
+        w.blockPositionsHeld = Some((first, count))
+      }
+      ops.rope(
+        pooled.view(count, 1, d),
+        positions,
+        indexerRope,
+        blockKeys.rows(first, count).view(count, 1, d)
+      )
+    }
+    Option.when(choosing) {
+      ops.rmsNorm(
+        queries.view(t * heads, d),
+        indexer.queryNorm,
+        shape.rmsEpsilon,
+        normOffset,
+        queries.view(t * heads, d)
+      )
+      val rotated = rows(w.indexerRotated).view(t, heads, d)
+      ops.rope(
+        queries.view(t, heads, d),
+        w.blocks.positions(t),
+        indexerRope,
+        rotated
+      )
+      val bits =
+        selectionBits(t, (blockKeys.shape.dimensions.head.toInt + 31) / 32)
+      ops.selectKeyBlocks(
+        rotated,
+        blockKeys,
+        start,
+        size,
+        sparse.budgetBlocks,
+        (1 / math.sqrt(d.toDouble)).toFloat,
+        bits
+      )
+      KeySelection(bits, size)
+    }
+  }
+
   /** A hyper-connection's read of `w.residual` into `w.mixed`: each stream
     * normed, a low-rank sigmoid gate per stream and channel, their mean; and
     * when it writes back, the logits of each stream's write weight into
@@ -529,20 +875,20 @@ final class Qwen4Exp private (
     */
   private def mix(connection: HyperConnection, t: Long, w: Workspace): Unit = {
     def rows(tensor: Tensor) = tensor.rows(0, t)
-    val (normed, low, gates) = (rows(w.normed), rows(w.low), rows(w.gates))
-    ops.groupRmsNorm(
+    ops.hyperConnection(
       rows(w.residual),
       connection.norm,
-      streams,
       shape.rmsEpsilon,
       connection.normOffset,
-      normed
+      streams,
+      connection.down,
+      connection.up,
+      connection.inject.map((_, rows(w.writes))),
+      rows(w.normed),
+      rows(w.low),
+      rows(w.gates),
+      rows(w.mixed)
     )
-    ops.linear(normed, connection.down, low)
-    ops.scaledActivation(Activation.Silu, 1f / streams, low, low)
-    ops.linear(low, connection.up, gates)
-    ops.streamsMix(gates, normed, streams, rows(w.mixed))
-    connection.inject.foreach(ops.linear(normed, _, rows(w.writes)))
   }
 
   /** The n-gram embedding added to every stream of `w.residual`: the hashed
@@ -628,6 +974,7 @@ final class Qwen4Exp private (
     val t = count.toLong
     def rows(tensor: Tensor) = tensor.rows(0, t)
     val epsilon = shape.rmsEpsilon
+    w.blockPositionsHeld = None
     ops.writeInts(rows(w.tokens), ids)
     ops.writeInts(
       w.blocks.positions(t),
@@ -651,7 +998,11 @@ final class Qwen4Exp private (
     )
     ops.linear(joined, mtp.join, residual.view(perStream, shape.hidden))
     val (mixed, projected) = (rows(w.mixed), rows(w.projected))
+    val into = Some(StreamsWrite(residual, rows(w.writes)))
     mix(mtp.attentionMix, t, w)
+    val selection = mtp.indexer.flatMap(
+      select(_, 0f, mixed, sequence, draftIndexerTable, start, t, w)
+    )
     draftBlocks.fullAttention(
       mtp.full,
       mixed,
@@ -660,20 +1011,42 @@ final class Qwen4Exp private (
       start,
       t,
       w.blocks,
-      projected
+      projected,
+      selection,
+      into
     )
-    ops.streamsCombine(residual, projected, rows(w.writes))
     mix(mtp.expertsMix, t, w)
-    draftBlocks.experts(mtp.experts, mixed, None, t, w.blocks, projected)
-    ops.streamsCombine(residual, projected, rows(w.writes))
+    draftBlocks.experts(
+      mtp.projections,
+      mixed,
+      None,
+      t,
+      w.blocks,
+      projected,
+      into
+    )
     lastDraftHidden = Some(residual.rows(t - 1, 1))
     mix(mtp.headMix, t, w)
     val logits = w.logits.rows(0, 1)
-    ops.linear(mixed.rows(t - 1, 1), output, logits)
+    ops.linear(mixed.rows(t - 1, 1), draftHead, logits)
     logits
   }
 
+  /** The output head as the drafts read it: a cheaper copy where the backend
+    * makes one, at the first draft (a server that drafts nothing keeps the
+    * memory).
+    */
+  private lazy val draftHead =
+    if (!drafts) output
+    else {
+      val copy = ops.draftWeight(output)
+      if (copy ne output) requantized += copy
+      copy
+    }
+
   def close(): Unit = {
+    requantized.foreach(ops.release)
+    selectionBuffer.foreach(ops.release)
     mainWorkspace.release()
     draftWorkspace.release()
     weights.release()

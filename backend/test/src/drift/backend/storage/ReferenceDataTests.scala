@@ -31,7 +31,8 @@ object ReferenceDataTests extends TestSuite {
           "grn",
           "flux.3-image-klein",
           "flux-3-prompt-upsampler",
-          "moss-image"
+          "moss-image",
+          "minimax-h3-image"
         ).subsetOf(architectures)
       )
       assert(models.exists(_.id == "nucleus-image-bf16"))
@@ -40,6 +41,7 @@ object ReferenceDataTests extends TestSuite {
       assert(starters.exists(_.id == "starter-mage-flow"))
       assert(starters.exists(_.id == "starter-flux3-image-klein"))
       assert(starters.exists(_.id == "starter-moss-image"))
+      assert(starters.exists(_.id == "starter-minimax-h3-image"))
       // the caption writers read the whole reply as the prompt
       val templates = storage.list(Collections.promptTemplates).map(_.id).toSet
       assert(

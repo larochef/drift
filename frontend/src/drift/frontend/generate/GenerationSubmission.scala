@@ -54,11 +54,11 @@ class GenerationSubmission(
       Some(
         defaults.copy(
           enabled = true,
-          tileSizeX = intOf(vaeTileSizeXVar, defaults.tileSizeX),
-          tileSizeY = intOf(vaeTileSizeYVar, defaults.tileSizeY),
+          tileSizeW = intOf(vaeTileSizeXVar, defaults.tileSizeW),
+          tileSizeH = intOf(vaeTileSizeYVar, defaults.tileSizeH),
           targetOverlap = doubleOf(vaeTargetOverlapVar, defaults.targetOverlap),
-          relSizeX = doubleOf(vaeRelSizeXVar, defaults.relSizeX),
-          relSizeY = doubleOf(vaeRelSizeYVar, defaults.relSizeY),
+          relSizeW = doubleOf(vaeRelSizeXVar, defaults.relSizeW),
+          relSizeH = doubleOf(vaeRelSizeYVar, defaults.relSizeH),
           temporalTiling = vaeTemporalTilingVar.now(),
           extraTilingArgs = vaeExtraTilingArgsVar.now().trim
         )

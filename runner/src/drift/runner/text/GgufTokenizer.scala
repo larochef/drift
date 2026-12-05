@@ -34,6 +34,13 @@ object GgufTokenizer {
       nfc = true,
       ignoreMerges = false
     ),
+    // Qwen 4: Qwen 3.5's pattern, no normalizer, a word in the vocabulary
+    // taken whole
+    "qwen4" -> PreTokenizer(
+      """(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""",
+      nfc = false,
+      ignoreMerges = true
+    ),
     // Mistral's Tekken (Mistral Small 3.x, Nemo): `mistral_common`'s pattern,
     // which llama.cpp and sd-cpp use too (the published tokenizer.json files
     // carry an older, wrong one); tiktoken's rule takes a whole word in the

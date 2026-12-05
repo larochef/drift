@@ -61,11 +61,29 @@ object NativeJobClient {
         Left(
           s"the server answered its capabilities with HTTP ${response.statusCode}"
         )
-      else Right(readFromString[SessionCapabilities](response.body))
+      else
+        Right(
+          readFromString[SessionCapabilities](withoutNulls(response.body))
+        )
     } catch {
       case NonFatal(err) =>
         Left(s"reading the server's capabilities failed: ${firstLine(err)}")
     }
+
+  /** The document without its null fields: sd-server writes a default it leaves
+    * to the request as null, which is the field's own default here.
+    */
+  private[nativejobs] def withoutNulls(body: String): String = {
+    def strip(value: ujson.Value): ujson.Value = value match {
+      case ujson.Obj(fields) =>
+        ujson.Obj.from(fields.collect {
+          case (key, field) if field != ujson.Null => key -> strip(field)
+        })
+      case ujson.Arr(items) => ujson.Arr.from(items.map(strip))
+      case other            => other
+    }
+    strip(ujson.read(body)).render()
+  }
 
   /** Posts a job's request, already written, to `path`: the job as the server
     * took it, or why it refused.

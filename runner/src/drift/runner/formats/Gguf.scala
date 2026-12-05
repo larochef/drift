@@ -95,6 +95,31 @@ object Gguf {
     }
   }
 
+  private val SplitName = """(.*)-(\d{5})-of-(\d{5})\.gguf""".r
+
+  /** The files of a split GGUF (`<name>-00001-of-0000N.gguf`, llama.cpp's
+    * `gguf-split` naming), first to last, from its first file; a GGUF that is
+    * not split is its own only file. The metadata is in the first; the others
+    * hold tensors only.
+    */
+  def splits(path: Path): Seq[Path] =
+    path.getFileName.toString match {
+      case SplitName(stem, number, count) =>
+        if (number.toInt != 1)
+          throw new FormatException(
+            s"$path is file $number of a split GGUF; give its first file"
+          )
+        (1 to count.toInt).map { n =>
+          val part = path.resolveSibling(f"$stem-$n%05d-of-$count.gguf")
+          if (!java.nio.file.Files.isRegularFile(part))
+            throw new FormatException(
+              s"$part is missing: $path is split into $count files"
+            )
+          part
+        }
+      case _ => Seq(path)
+    }
+
   /** Reads `file`, the whole file's bytes. */
   def read(file: MemorySegment, source: String): GgufFile =
     new Reader(file, source).read()

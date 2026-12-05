@@ -41,8 +41,23 @@ private case class OpenAiRequest(
     stream_options: StreamOptions,
     max_tokens: Option[Int] = None,
     temperature: Option[Double] = None,
-    lora: Option[List[AdapterScale]] = None
+    lora: Option[List[AdapterScale]] = None,
+    chat_template_kwargs: Option[ReasoningArguments] = None
 )
+
+/** The chosen level of thinking, for a template that takes one. llama-server
+  * passes `enable_thinking` to every template, true unless told otherwise, and
+  * a template refuses it beside the level that turns thinking off: both are
+  * sent, agreeing.
+  */
+private case class ReasoningArguments(
+    reasoning_effort: String,
+    enable_thinking: Boolean
+)
+private object ReasoningArguments {
+  def of(level: String): ReasoningArguments =
+    ReasoningArguments(level, enable_thinking = level != "off")
+}
 private case class LoadedAdapter(id: Int, path: String)
 private case class Delta(
     content: Option[String] = None,
@@ -71,7 +86,9 @@ private case class Timings(
 private case class Chunk(
     choices: List[Choice] = Nil,
     usage: Option[Usage] = None,
-    timings: Option[Timings] = None
+    timings: Option[Timings] = None,
+    /** A failure after the stream opened (llama-server's and the runner's). */
+    error: Option[ErrorDetail] = None
 )
 private case class ErrorDetail(message: Option[String] = None)
 private case class ErrorBody(error: Option[ErrorDetail] = None)
@@ -80,7 +97,8 @@ private case class Modalities(vision: Option[Boolean] = None)
 private case class Props(
     default_generation_settings: Option[GenerationSettings] = None,
     modalities: Option[Modalities] = None,
-    model_path: Option[String] = None
+    model_path: Option[String] = None,
+    chat_template: Option[String] = None
 )
 
 /** One question answered whole (`AssistantProxy.ask`): no stream, and the chat
@@ -148,7 +166,9 @@ final class AssistantProxy(
                 .flatMap(_.n_ctx)
                 .getOrElse(0),
               vision = props.modalities.flatMap(_.vision).getOrElse(false),
-              modelPath = props.model_path.getOrElse("")
+              modelPath = props.model_path.getOrElse(""),
+              reasoningEfforts =
+                props.chat_template.fold(Nil)(ReasoningEfforts.offered)
             )
           )
         }
@@ -192,7 +212,9 @@ final class AssistantProxy(
               stream_options = StreamOptions(include_usage = true),
               max_tokens = request.maxTokens,
               temperature = request.temperature,
-              lora = Option.when(adapters.nonEmpty)(adapters)
+              lora = Option.when(adapters.nonEmpty)(adapters),
+              chat_template_kwargs =
+                request.reasoningEffort.map(ReasoningArguments.of)
             )
           )
           val http = HttpRequest
@@ -220,6 +242,7 @@ final class AssistantProxy(
                 var completionTokens = Option.empty[Int]
                 var timings = Option.empty[Timings]
                 var finished = false
+                var failure = Option.empty[String]
                 val iterator = lines.iterator().asScala
                 while (!finished && iterator.hasNext) {
                   val line = iterator.next()
@@ -228,6 +251,12 @@ final class AssistantProxy(
                     if (payload == "[DONE]") finished = true
                     else if (payload.nonEmpty) {
                       val chunk = readFromString[Chunk](payload)
+                      chunk.error.foreach { error =>
+                        failure = Some(
+                          error.message.getOrElse("the chat server failed")
+                        )
+                        finished = true
+                      }
                       chunk.usage.foreach { usage =>
                         promptTokens = usage.prompt_tokens.orElse(promptTokens)
                         completionTokens =
@@ -263,25 +292,28 @@ final class AssistantProxy(
                       .zip(millis.filter(_ > 0))
                       .map((n, ms) => n * 1000.0 / ms)
                   )
-                emit(
-                  ChatEvent(
-                    done = true,
-                    promptTokens = promptTokens,
-                    completionTokens = completionTokens,
-                    promptMillis = timings.flatMap(_.prompt_ms),
-                    completionMillis = timings.flatMap(_.predicted_ms),
-                    promptTokensPerSecond = rate(
-                      timings.flatMap(_.prompt_per_second),
-                      timings.flatMap(_.prompt_n),
-                      timings.flatMap(_.prompt_ms)
-                    ),
-                    completionTokensPerSecond = rate(
-                      timings.flatMap(_.predicted_per_second),
-                      timings.flatMap(_.predicted_n),
-                      timings.flatMap(_.predicted_ms)
+                if (failure.isDefined)
+                  emit(ChatEvent(error = failure, done = true))
+                else
+                  emit(
+                    ChatEvent(
+                      done = true,
+                      promptTokens = promptTokens,
+                      completionTokens = completionTokens,
+                      promptMillis = timings.flatMap(_.prompt_ms),
+                      completionMillis = timings.flatMap(_.predicted_ms),
+                      promptTokensPerSecond = rate(
+                        timings.flatMap(_.prompt_per_second),
+                        timings.flatMap(_.prompt_n),
+                        timings.flatMap(_.prompt_ms)
+                      ),
+                      completionTokensPerSecond = rate(
+                        timings.flatMap(_.predicted_per_second),
+                        timings.flatMap(_.predicted_n),
+                        timings.flatMap(_.predicted_ms)
+                      )
                     )
                   )
-                )
               }
             finally lines.close()
           } catch {

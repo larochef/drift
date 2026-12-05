@@ -9,11 +9,14 @@ conversation of conversations.json with each set of flags; the runner's Jinja
 interpreter must produce the same text. Run by hand; the templates and the
 renders are committed, so the tests need no Python.
 
-    uv run runner/fixtures/chat_templates.py
+    uv run runner/fixtures/chat_templates.py [model ...]
+
+With model names (the keys below), only those are rendered again.
 """
 
 import datetime
 import json
+import sys
 from pathlib import Path
 
 from transformers import AutoTokenizer
@@ -24,6 +27,7 @@ models = {
     "qwen3": "Qwen/Qwen3-4B",
     "qwen3.6": "Qwen/Qwen3.6-35B-A3B",
     "qwen3.8": "Qwen/Qwen3.8-Flash-Next",
+    "qwen4": "Qwen/Qwen4-35B-A3B",
     "gemma4": "google/gemma-4-26b-a4b-it",
     "gpt-oss": "openai/gpt-oss-20b",
 }
@@ -35,15 +39,31 @@ flag_sets = [
     {"add_generation_prompt": False},
     {"add_generation_prompt": True, "enable_thinking": False},
 ]
+# Qwen 4 keeps the template of its compatible tokenizer in a folder of its own,
+# and sets how hard it thinks with reasoning_effort
+subfolders = {"qwen4": "tokenizer-compat"}
+extra_flag_sets = {
+    "qwen4": [
+        {"add_generation_prompt": True, "reasoning_effort": effort} for effort in ("xhigh", "high", "low", "off")
+    ]
+    + [
+        {"add_generation_prompt": True, "enable_thinking": True, "reasoning_effort": "low"},
+        {"add_generation_prompt": True, "enable_thinking": False, "reasoning_effort": "high"},
+        {"add_generation_prompt": True, "reasoning_effort": "medium"},
+        {"add_generation_prompt": True, "preserve_thinking": False},
+    ],
+}
+chosen = sys.argv[1:] or list(models)
 
-for name, repository in models.items():
-    tokenizer = AutoTokenizer.from_pretrained(repository)
+for name in chosen:
+    repository = models[name]
+    tokenizer = AutoTokenizer.from_pretrained(repository, subfolder=subfolders.get(name, ""))
     folder = out / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "template.jinja").write_text(tokenizer.chat_template)
     renders = []
     for conversation in conversations:
-        for flags in flag_sets:
+        for flags in flag_sets + extra_flag_sets.get(name, []):
             try:
                 text = tokenizer.apply_chat_template(
                     conversation["messages"], tools=conversation.get("tools"), tokenize=False, **flags

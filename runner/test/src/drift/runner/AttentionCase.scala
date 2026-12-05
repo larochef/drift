@@ -3,7 +3,7 @@ package drift.runner
 import drift.runner.ops.KvCache
 import scala.util.Random
 
-import drift.runner.ops.{Attention, Ops}
+import drift.runner.ops.{Attention, KeySelection, Ops}
 import drift.runner.state.{PageAllocator, SequencePages}
 import drift.runner.tensor.{DType, Shape, Tensor}
 
@@ -25,7 +25,11 @@ final case class AttentionCase(
     shuffledPages: Boolean,
     seed: Long,
     /** Replaces the seeded queries when set. */
-    givenQueries: Option[Array[Float]] = None
+    givenQueries: Option[Array[Float]] = None,
+    /** Qwen Sparse Attention's choice: blocks of this many keys, each token
+      * keeping about half of its complete blocks, drawn from the seed.
+      */
+    selectionBlock: Option[Int] = None
 ) {
   def queryStart: Int = keyCount - tokens
 
@@ -51,6 +55,21 @@ final case class AttentionCase(
     )
   val sinkValues: Array[Float] = TestData.gaussian(seed + 3, qHeads)
 
+  /** Words of chosen-block bits per token, and the bits. */
+  val selectionWords: Int =
+    selectionBlock.fold(0)(size => (keyCount / size + 32) / 32)
+  val selectionBits: Array[Int] = selectionBlock.fold(Array.empty[Int]) {
+    size =>
+      val random = new Random(seed + 4)
+      val bits = new Array[Int](tokens * selectionWords)
+      for {
+        t <- 0 until tokens
+        block <- 0 until (queryStart + t + 1) / size
+        if random.nextBoolean()
+      } bits(t * selectionWords + block / 32) |= 1 << (block % 32)
+      bits
+  }
+
   /** The outputs `[tokens, qHeads, dimension]`, written into a fresh cache. */
   def run(ops: Ops): Array[Float] = {
     val cache = ops.allocateCache(pageCount, pageSize, kvHeads, dimension)
@@ -64,7 +83,13 @@ final case class AttentionCase(
       queryStart,
       keyCount,
       options(ops),
-      out
+      out,
+      selectionBlock.map(size =>
+        KeySelection(
+          ops.fromInts(Shape.of(tokens, selectionWords), selectionBits),
+          size
+        )
+      )
     )
     ops.toFloats(out)
   }

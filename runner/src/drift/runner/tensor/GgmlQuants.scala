@@ -102,6 +102,28 @@ object GgmlQuants {
 
   /** `q × d`, q a signed byte. */
   object Q8_0 extends DType("Q8_0", 32, 34, Some(8), None) {
+
+    /** `values` (a multiple of 32) as llama.cpp quantizes them: per 32, d =
+      * max|v| / 127 stored as F16, q = round(v / d).
+      */
+    def encode(values: Array[Float]): Array[Byte] = {
+      require(values.length % 32 == 0, s"${values.length} values for Q8_0")
+      val bytes = new Array[Byte](values.length / 32 * 34)
+      values.indices.by(32).foreach { start =>
+        val amax = (start until start + 32).map(i => math.abs(values(i))).max
+        val d = amax / 127f
+        val at = start / 32 * 34
+        val half = java.lang.Float.floatToFloat16(d)
+        bytes(at) = half.toByte
+        bytes(at + 1) = (half >> 8).toByte
+        val inverse = if (d == 0f) 0f else 1f / d
+        (0 until 32).foreach { j =>
+          bytes(at + 2 + j) = math.round(values(start + j) * inverse).toByte
+        }
+      }
+      bytes
+    }
+
     def decodeBlock(
         source: MemorySegment,
         offset: Long,

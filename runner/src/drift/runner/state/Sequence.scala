@@ -5,8 +5,11 @@ import drift.runner.tensor.*
 
 /** One sequence's memory in a model (`specs/42`, Chat requirements): the paged
   * key-value caches of its attention layers, one page table for all of them,
-  * and the carried F32 states of its recurrent layers (the short convolution's
-  * last inputs, the delta rule's matrix), zero when it starts.
+  * the carried F32 states of its recurrent layers (the short convolution's last
+  * inputs, the delta rule's matrix), zero when it starts, and F32 tables
+  * indexed by position (`positional`, a sparse attention's keys): like the
+  * caches, what lies past a rollback is written again, and what lies before a
+  * resumed prefix is kept.
   */
 final class Sequence(
     ops: Ops,
@@ -15,7 +18,8 @@ final class Sequence(
     attentionLayers: Int,
     kvHeads: Int,
     headDimension: Int,
-    recurrentShapes: Seq[Shape]
+    recurrentShapes: Seq[Shape],
+    positionalShapes: Seq[Shape] = Nil
 ) extends AutoCloseable {
 
   private val pageCount = (context + pageSize - 1) / pageSize
@@ -31,6 +35,9 @@ final class Sequence(
     ops.zero(tensor)
     tensor
   }
+
+  val positional: Seq[Tensor] =
+    positionalShapes.map(shape => ops.allocate(DType.F32, shape))
 
   /** Each slot's rotary position on each axis (temporal, height, width),
     * axis-major: a text token's three are equal, an image's tokens sit on its
@@ -141,6 +148,7 @@ final class Sequence(
       ops.release(cache.keys); ops.release(cache.values)
     })
     recurrent.foreach(ops.release)
+    positional.foreach(ops.release)
     ops.release(table)
   }
 }

@@ -18,8 +18,10 @@ object LoraFileStageTests extends TestSuite {
       assert(of("high/adapter.safetensors") == HighNoise)
       assert(of("shallow_focus.safetensors") == General)
       assert(of("highres_fix.safetensors") == General)
-      assert(of("moss_image_sft_4step_v2.0.safetensors", "kromoss_8_step") ==
-        General)
+      assert(
+        of("moss_image_sft_4step_v2.0.safetensors", "kromoss_8_step") ==
+          General
+      )
     }
   }
 }

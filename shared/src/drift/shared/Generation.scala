@@ -125,10 +125,10 @@ object HiresParameters {
   * resolution can exceed the ROCm kernel launch limits and abort the whole
   * `sd-server`; tiling keeps every kernel small.
   *
-  * `tileSizeX`/`tileSizeY` are the tile size in *latent* units — the
+  * `tileSizeW`/`tileSizeH` are the tile size in *latent* units — the
   * latent-to-pixel ratio is the VAE's scale factor (8, 16 or 32 depending on
   * the model), so this is not a fixed pixel count — and 0 means the server
-  * default (32). `relSizeX`/`relSizeY` override that when non-zero: a fraction
+  * default (32). `relSizeW`/`relSizeH` override that when non-zero: a fraction
   * of the image dimension below 1, or a tile *count* per dimension at 1 or
   * above — model-agnostic, which is why drift's default sizes tiles this way.
   * `targetOverlap` is the overlap as a fraction of tile size, capped at 0.5.
@@ -138,11 +138,11 @@ object HiresParameters {
 case class VaeTilingParameters(
     enabled: Boolean = false,
     temporalTiling: Boolean = false,
-    tileSizeX: Int = 0,
-    tileSizeY: Int = 0,
+    tileSizeW: Int = 0,
+    tileSizeH: Int = 0,
     targetOverlap: Double = 0.5,
-    relSizeX: Double = 0.0,
-    relSizeY: Double = 0.0,
+    relSizeW: Double = 0.0,
+    relSizeH: Double = 0.0,
     extraTilingArgs: String = ""
 )
 object VaeTilingParameters {

@@ -139,6 +139,27 @@ object ImagePipeline {
           files.neededTextEncoder
         )
     ),
+    // MiniMax H3's transformer without its audio layers; edits with the text
+    // encoder's vision tower
+    Family(
+      "MiniMax-H3-Image",
+      Seq("minimax-h3-image"),
+      MiniMaxH3Config.holdsPicture,
+      (ops, files) =>
+        new MiniMaxH3ImagePipeline(
+          ops,
+          files.diffusionModel,
+          files.needed(files.vae, "--vae", "MiniMax-H3-Image's VAE"),
+          files.needed(
+            files.textEncoder,
+            "--llm",
+            "MiniMax H3's Qwen3-VL text encoder"
+          ),
+          files
+            .needed(files.tokenizer, "--tokenizer", "Qwen3's tokenizer.json"),
+          files.textEncoderVision
+        )
+    ),
     // reads the GGUF's vocabulary, else OpenMOSS's tokenizer.json
     Family(
       "MOSS-Image",

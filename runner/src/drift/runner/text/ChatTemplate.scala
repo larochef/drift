@@ -10,7 +10,7 @@ import java.time.LocalDateTime
   * generation prompt flag, the special tokens as variables, and any extra flags
   * the template reads (`enable_thinking`, …).
   */
-final class ChatTemplate(source: String, now: () => LocalDateTime) {
+final class ChatTemplate(val source: String, now: () => LocalDateTime) {
 
   private val template = new Template(source, now)
 

@@ -108,7 +108,9 @@ trait AttentionOps { this: Ops =>
 
   /** Attention of `q` (F32 `[tokens, qHeads, D]`, token `t` at position
     * `queryStart + t`) over the sequence's first `keyCount` cached keys,
-    * `qHeads / kvHeads` query heads per key head, into `out` (like `q`).
+    * `qHeads / kvHeads` query heads per key head, into `out` (like `q`). With a
+    * `selection`, each token sees only the blocks of keys it chose, besides its
+    * incomplete last block.
     */
   def attention(
       q: Tensor,
@@ -117,8 +119,53 @@ trait AttentionOps { this: Ops =>
       queryStart: Int,
       keyCount: Int,
       attention: Attention,
-      out: Tensor
+      out: Tensor,
+      selection: Option[KeySelection] = None
   ): Unit
+
+  /** Each group's mean row: `x` F32 `[groups, rows, C]`, `out` F32
+    * `[groups, C]`.
+    */
+  def groupMean(x: Tensor, out: Tensor): Unit
+
+  /** Qwen Sparse Attention's choice of keys: the token at position `p =
+    * queryStart + t` sees `(p + 1) / blockSize` complete blocks of keys, scores
+    * block `b` as `Σ_h relu(queries[t, h] · blockKeys[b]) × scale` and keeps
+    * the `budget` best (the earlier block first on a tie), every one when it
+    * has no more. `queries` F32 `[tokens, heads, D]`, `blockKeys` F32
+    * `[blocks, D]` (each block's pooled key), `selected` I32 `[tokens, words]`:
+    * bit `b % 32` of word `b / 32` set for each block kept.
+    */
+  def selectKeyBlocks(
+      queries: Tensor,
+      blockKeys: Tensor,
+      queryStart: Int,
+      blockSize: Int,
+      budget: Int,
+      scale: Float,
+      selected: Tensor
+  ): Unit
+}
+
+/** The blocks of `blockSize` keys each query token of an attention chose
+  * (`AttentionOps.selectKeyBlocks`): `bits` I32 `[tokens, words]`. A token at
+  * position `p` sees a key in its `(p + 1) / blockSize` complete blocks when
+  * the block's bit is set, and every key after them.
+  */
+final case class KeySelection(bits: Tensor, blockSize: Int) {
+  require(
+    bits.dtype == DType.I32,
+    s"key selection bits are I32, not ${bits.dtype}"
+  )
+
+  /** Whether the token `token` at `position` sees `key`, from the bits on the
+    * host.
+    */
+  def sees(words: Int => Int, position: Int, key: Int): Boolean = {
+    val complete = (position + 1) / blockSize
+    val block = key / blockSize
+    block >= complete || (words(block / 32) >>> (block % 32) & 1) == 1
+  }
 }
 
 /** The rules of `AttentionOps`.
@@ -256,6 +303,49 @@ private[ops] trait AttentionChecks extends CommonChecks {
   }
 
   /** Returns `(tokens, qHeads)`. */
+  /** Returns `(groups, rows, C)`. */
+  def checkGroupMean(x: Tensor, out: Tensor): (Int, Int, Int) = {
+    requireF32("groupMean", x, out)
+    require(
+      x.shape.rank == 3 && out.shape == Shape
+        .of(x.shape.dimensions(0), x.shape.dimensions(2)),
+      s"groupMean: ${x.shape} into ${out.shape}"
+    )
+    val Seq(groups, rows, columns) = x.shape.dimensions.map(_.toInt)
+    (groups, rows, columns)
+  }
+
+  /** Returns `(tokens, heads, D, words)`. */
+  def checkSelectKeyBlocks(
+      queries: Tensor,
+      blockKeys: Tensor,
+      queryStart: Int,
+      blockSize: Int,
+      budget: Int,
+      selected: Tensor
+  ): (Int, Int, Int, Int) = {
+    requireF32("selectKeyBlocks", queries, blockKeys)
+    require(
+      queries.shape.rank == 3 && blockKeys.shape.rank == 2 &&
+        blockKeys.shape.dimensions(1) == queries.shape.dimensions(2),
+      s"selectKeyBlocks: queries ${queries.shape} against block keys ${blockKeys.shape}"
+    )
+    val Seq(tokens, heads, dimension) = queries.shape.dimensions.map(_.toInt)
+    val blocks = (queryStart + tokens) / blockSize
+    require(
+      blockSize > 0 && budget > 0 && queryStart >= 0 &&
+        blocks <= blockKeys.shape.dimensions(0),
+      s"selectKeyBlocks: $blocks blocks of $blockSize at $queryStart, ${blockKeys.shape.dimensions(0)} pooled"
+    )
+    require(
+      selected.dtype == DType.I32 && selected.shape.rank == 2 &&
+        selected.shape.dimensions(0) == tokens && 32L * selected.shape
+          .dimensions(1) >= blocks,
+      s"selectKeyBlocks: bits ${selected.shape} ${selected.dtype} for $tokens tokens over $blocks blocks"
+    )
+    (tokens, heads, dimension, selected.shape.dimensions(1).toInt)
+  }
+
   def checkAttention(
       q: Tensor,
       cache: KvCache,
@@ -263,8 +353,17 @@ private[ops] trait AttentionChecks extends CommonChecks {
       queryStart: Int,
       keyCount: Int,
       attention: Attention,
-      out: Tensor
+      out: Tensor,
+      selection: Option[KeySelection] = None
   ): (Int, Int) = {
+    selection.foreach { s =>
+      require(
+        attention.causal && s.bits.shape.rank == 2 &&
+          s.bits.shape.dimensions(0) == q.shape.dimensions(0) &&
+          32L * s.bits.shape.dimensions(1) * s.blockSize >= keyCount,
+        s"attention: a selection ${s.bits.shape} of blocks of ${s.blockSize} for ${q.shape.dimensions(0)} causal tokens over $keyCount keys"
+      )
+    }
     checkElementwise("attention", q, out)
     require(
       q.shape.rank == 3 && q.shape.last == cache.headDimension,

@@ -133,15 +133,24 @@ object WeightSource {
   ): WeightSource = {
     val name = path.getFileName.toString
     if (name.endsWith(".gguf")) {
-      val mapped = ops.mapFile(path)
-      val file = Gguf.read(mapped.segment, path.toString)
+      // a split GGUF's files each hold some of the tensors
+      val parts = Gguf.splits(path)
+      val mappings = parts.map(ops.mapFile)
+      val files = mappings
+        .zip(parts)
+        .map((mapped, part) =>
+          mapped -> Gguf.read(mapped.segment, part.toString)
+        )
+      val placed = files.flatMap { (mapped, file) =>
+        file.tensors.values.map(tensor => tensor -> mapped)
+      }.toMap
       new WeightSource(
-        renamed(file.tensors),
-        _.tensor(mapped.storage),
+        renamed(files.flatMap((_, file) => file.tensors).toMap),
+        tensor => tensor.tensor(placed(tensor).storage),
         plainRows(_, _, _),
         _.shape,
-        () => mapped.close(),
-        Some(file),
+        () => mappings.foreach(_.close()),
+        Some(files.head._2),
         None,
         Map.empty
       )

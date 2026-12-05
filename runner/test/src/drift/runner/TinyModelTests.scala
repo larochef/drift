@@ -39,11 +39,25 @@ object TinyModelTests extends TestSuite {
     test("Qwen 3.5 MoE, prefill then decode (the states carried)") {
       check(TinyModelCase.Qwen35Moe, 12)
     }
-    test("Qwen 3.8 Flash Next, all at once (its dense positions)") {
-      check(TinyModelCase.Qwen4Exp, 20, TinyModelCase.Qwen4ExpDensePositions)
+    test("Qwen 3.8 Flash Next and Qwen 4, all at once (sparse from 11)") {
+      check(TinyModelCase.Qwen4Exp, 20)
     }
-    test("Qwen 3.8 Flash Next, prefill then decode across an EOS") {
-      check(TinyModelCase.Qwen4Exp, 4, TinyModelCase.Qwen4ExpDensePositions)
+    test("Qwen 3.8 Flash Next and Qwen 4, prefill then decode across an EOS") {
+      check(TinyModelCase.Qwen4Exp, 4)
+    }
+    test("Qwen 4's GGUF, all at once, then prefill and decode") {
+      check(TinyModelCase.Qwen4ExpGguf, 20)
+      check(TinyModelCase.Qwen4ExpGguf, 4)
+    }
+    test("Qwen 4's GGUF drafts with the MTP layer it carries") {
+      val ops = new CpuOps
+      try {
+        val error = TinyModelCase.Qwen4ExpGguf.draftError(ops)
+        println(
+          f"  worst draft logit error: ${error * 100}%.4f%% of the largest"
+        )
+        assert(error < 2e-3)
+      } finally ops.close()
     }
     test(
       "Qwen 3.8 Flash Next's MTP head drafts llama.cpp's way (its own file)"
@@ -128,6 +142,31 @@ object TinyModelTests extends TestSuite {
         val error = TinyMiniMaxH3Case.framesError(ops)
         println(f"  worst pixel error: $error%.5f")
         assert(error < 2e-3)
+      } finally ops.close()
+    }
+    test("MiniMax-H3-Image's transformer: a reference, the step's two heads") {
+      val ops = new CpuOps
+      try {
+        val layout = TinyMiniMaxH3ImageCase.layoutError()
+        val error = TinyMiniMaxH3ImageCase.velocityError(ops)
+        println(
+          f"  positions off by $layout%.2e, worst velocity error: ${error * 100}%.4f%% of the largest"
+        )
+        assert(
+          layout < 1e-5,
+          error < 2e-3
+        ) // F32 positions, the F16 key-value cache
+      } finally ops.close()
+    }
+    test("MiniMax-H3-Image's VAE: four tiles each way, a mean and a draw") {
+      val ops = new CpuOps
+      try {
+        val decoded = TinyMiniMaxH3ImageCase.decodedError(ops)
+        val Seq(mean, drawn) = TinyMiniMaxH3ImageCase.encodedErrors(ops)
+        println(
+          f"  worst pixel error: $decoded%.5f; latents ${mean * 100}%.4f%% (mean), ${drawn * 100}%.4f%% (draw) of the largest"
+        )
+        assert(decoded < 2e-3, mean < 1e-3, drawn < 2e-3)
       } finally ops.close()
     }
     test("UMT5's encoder (Wan's text encoder)") {

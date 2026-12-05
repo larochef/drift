@@ -831,6 +831,42 @@
     "builtIn": true
   },
   {
+    "id": "qwen4-35b-a3b-ud-q4-k-xl",
+    "familyId": "qwen4-35b-a3b",
+    "label": "Qwen4-35B-A3B-UD-Q4_K_XL (2 files, MTP inside)",
+    "source": {
+      "type": "huggingface",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    },
+    "format": "gguf",
+    "parameters": {
+      
+    },
+    "removedParameters": [
+      
+    ],
+    "builtIn": true
+  },
+  {
+    "id": "qwen4-35b-a3b-mmproj-f16",
+    "familyId": "qwen4-35b-a3b-mmproj",
+    "label": "Qwen4-35B-A3B mmproj-F16",
+    "source": {
+      "type": "huggingface",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "filename": "mmproj-F16.gguf"
+    },
+    "format": "gguf",
+    "parameters": {
+      
+    },
+    "removedParameters": [
+      
+    ],
+    "builtIn": true
+  },
+  {
     "id": "gemma-4-26b-a4b-it-ud-q4-k-xl",
     "familyId": "gemma-4-26b-a4b",
     "label": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
@@ -2166,6 +2202,62 @@
       "filename": "tokenizer/tokenizer.json"
     },
     "format": "json",
+    "parameters": {},
+    "removedParameters": [],
+    "builtIn": true
+  },
+  {
+    "id": "minimax-h3-image-q8-0",
+    "familyId": "minimax-h3-image-diffusion",
+    "label": "minimax_h3_image_pruned-Q8_0",
+    "source": {
+      "type": "huggingface",
+      "repo": "unsloth/MiniMax-H3-Image-GGUF",
+      "filename": "minimax_h3_image_pruned-Q8_0.gguf"
+    },
+    "format": "gguf",
+    "parameters": {},
+    "removedParameters": [],
+    "builtIn": true
+  },
+  {
+    "id": "minimax-h3-image-q4-k-m",
+    "familyId": "minimax-h3-image-diffusion",
+    "label": "minimax_h3_image_pruned-Q4_K_M",
+    "source": {
+      "type": "huggingface",
+      "repo": "unsloth/MiniMax-H3-Image-GGUF",
+      "filename": "minimax_h3_image_pruned-Q4_K_M.gguf"
+    },
+    "format": "gguf",
+    "parameters": {},
+    "removedParameters": [],
+    "builtIn": true
+  },
+  {
+    "id": "minimax-h3-image-int8-convrot",
+    "familyId": "minimax-h3-image-diffusion",
+    "label": "minimax_h3_image_pruned_int8_convrot",
+    "source": {
+      "type": "huggingface",
+      "repo": "Comfy-Org/MiniMax-H3-Image",
+      "filename": "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors"
+    },
+    "format": "safetensors",
+    "parameters": {},
+    "removedParameters": [],
+    "builtIn": true
+  },
+  {
+    "id": "minimax-h3-image-vae",
+    "familyId": "minimax-h3-image-vae",
+    "label": "minimax_h3_image_vae_fp16",
+    "source": {
+      "type": "huggingface",
+      "repo": "Comfy-Org/MiniMax-H3-Image",
+      "filename": "vae/minimax_h3_image_vae_fp16.safetensors"
+    },
+    "format": "safetensors",
     "parameters": {},
     "removedParameters": [],
     "builtIn": true

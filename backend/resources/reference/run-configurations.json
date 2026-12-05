@@ -141,6 +141,28 @@
     "runner": "LlamaCpp"
   },
   {
+    "id": "starter-qwen4-35b-a3b",
+    "label": "Qwen 4 35B-A3B (chat)",
+    "architectureId": "qwen4-35b-a3b",
+    "assignments": {
+      "model": "qwen4-35b-a3b-ud-q4-k-xl",
+      "mmproj": "qwen4-35b-a3b-mmproj-f16"
+    },
+    "overriddenParameters": {
+      
+    },
+    "removedParameters": [
+      
+    ],
+    "createdAt": 0,
+    "lastUsedAt": 0,
+    "loras": [
+      
+    ],
+    "assistantTemplateId": null,
+    "runner": "LlamaCpp"
+  },
+  {
     "id": "starter-seedvr2-7b",
     "label": "SeedVR2 7B upscale",
     "architectureId": "seedvr2",
@@ -444,6 +466,24 @@
       "vae": "flux2-vae",
       "llm": "qwen3.5-9b-q8-0",
       "tokenizer": "qwen3.5-tokenizer"
+    },
+    "overriddenParameters": {},
+    "removedParameters": [],
+    "createdAt": 0,
+    "lastUsedAt": 0,
+    "loras": [],
+    "assistantTemplateId": null,
+    "runner": "SdCpp"
+  },
+  {
+    "id": "starter-minimax-h3-image",
+    "label": "MiniMax-H3-Image",
+    "architectureId": "minimax-h3-image",
+    "assignments": {
+      "diffusion": "minimax-h3-image-q8-0",
+      "vae": "minimax-h3-image-vae",
+      "llm": "h3-text-encoder-unsloth",
+      "tokenizer": "qwen3-tokenizer"
     },
     "overriddenParameters": {},
     "removedParameters": [],

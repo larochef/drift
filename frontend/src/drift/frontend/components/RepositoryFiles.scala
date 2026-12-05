@@ -92,7 +92,9 @@ class RepositoryFiles(
       icon =
         if (installMode) selection.box(file.path, ticked) else FileRow.FileIcon,
       sizeBytes = file.sizeBytes,
-      enabled = BrowserUtils.isModelFile(FileRow.extensionOf(file.path)) ||
+      // a split GGUF is registered by its first file
+      enabled = BrowserUtils.isModelFile(FileRow.extensionOf(file.path)) &&
+        !SplitGguf.isLaterPart(file.path) ||
         ShardedSafetensors.isIndex(file.path),
       selected = Val(installMode && ticked.contains(file.path)),
       tags = tagsOf(file.path)

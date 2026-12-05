@@ -13,10 +13,13 @@ import scala.util.matching.Regex
 /** MiniMax H3's transformer, read off its weights: `hidden` wide, `blocks`
   * deep, `heads` of `headDimension` (wider together than `hidden`), a SwiGLU of
   * `intermediate`, video rows of `videoWidth` (2 × 2 patches of the latents),
-  * audio rows of `audioWidth`, text of `textWidth`, and RoPE over
+  * audio rows of `audioWidth` (none in MiniMax-H3-Image, the same transformer
+  * without its audio layers), text of `textWidth`, and RoPE over
   * `ropeFrequencies` per axis. The timestep reaches the modulations either
   * through the time MLP (`curveGrid` empty) or, in the pruned files, through a
   * table of `curveGrid` points of `timeWidth` (sd-cpp's "AdaLN curves").
+  * `outputHeads` video heads side by side in `final_layer.video_out`: one, or
+  * MiniMax-H3-Image's six distilled steps (`MiniMaxH3Config.pddWeights`).
   */
 final case class MiniMaxH3Config(
     hidden: Int,
@@ -26,11 +29,12 @@ final case class MiniMaxH3Config(
     headDimension: Int,
     intermediate: Int,
     videoWidth: Int,
-    audioWidth: Int,
+    audioWidth: Option[Int],
     textWidth: Int,
     ropeFrequencies: Int,
     timeWidth: Int,
-    curveGrid: Option[Int]
+    curveGrid: Option[Int],
+    outputHeads: Int
 ) {
 
   /** The rotated pairs of each head: `ropeFrequencies` per axis. */
@@ -45,6 +49,38 @@ object MiniMaxH3Config {
     */
   val VideoConditionTime = 0.999f
   val AudioConditionTime = 1f
+
+  /** MiniMax-H3-Image's distilled levels: one output head a step between two of
+    * them (its `pdd_config.json`).
+    */
+  val PddSigmas: IndexedSeq[Float] = IndexedSeq(1.0f, 0.9675236940383911f,
+    0.8875485062599182f, 0.75f, 0.5327739119529724f, 0.23200887441635132f, 0.0f)
+
+  /** How MiniMax-H3-Image's output heads combine for a step from `sigma` to
+    * `next` (sd-cpp's `pdd_head_weights`): the released files keep head 0 as
+    * the base and the other heads as offsets, head `i` the step from
+    * `PddSigmas(i)` to the next. Each level is snapped to the nearest distilled
+    * one; a step spanning several distilled ones takes their offsets weighted
+    * by their share of it. So the six steps of the grid take head 0 and their
+    * own offset, and other schedules blend.
+    */
+  def pddWeights(sigma: Float, next: Float, heads: Int): Array[Float] = {
+    require(
+      heads == PddSigmas.size - 1,
+      s"$heads output heads for ${PddSigmas.size - 1} distilled steps"
+    )
+    def nearest(value: Float) =
+      PddSigmas.indices.minBy(i => math.abs(PddSigmas(i) - value))
+    val start = math.min(nearest(sigma), PddSigmas.size - 2)
+    val stop = math.max(nearest(next), start + 1)
+    val weights = new Array[Float](heads)
+    weights(0) = 1f
+    (math.max(start, 1) until stop).foreach { i =>
+      weights(i) = (PddSigmas(i) - PddSigmas(i + 1)) /
+        (PddSigmas(start) - PddSigmas(stop))
+    }
+    weights
+  }
 
   /** The modalities the modulation tables hold a row for, in their order. */
   val Video = 0
@@ -137,10 +173,17 @@ object MiniMaxH3Config {
         }
     }
 
+  /** MiniMax H3's own checkpoints: the video and the audio. */
   def holds(source: WeightSource): Boolean =
     source.has("video_patch_proj.weight") && source.has(
       "audio_patch_proj.weight"
     )
+
+  /** MiniMax-H3-Image's: the transformer without its audio layers. */
+  def holdsPicture(source: WeightSource): Boolean =
+    source.has("video_patch_proj.weight") && source.has(
+      "condition_proj.weight"
+    ) && !source.has("audio_patch_proj.weight")
 
   def of(source: WeightSource): MiniMaxH3Config = {
     def dimensions(name: String) = source.shape(name).dimensions.map(_.toInt)
@@ -163,13 +206,16 @@ object MiniMaxH3Config {
       headDimension = headDimension,
       intermediate = dimensions("blocks.0.mlp.fc1.weight").head / 2,
       videoWidth = videoWidth,
-      audioWidth = dimensions("audio_patch_proj.weight").last,
+      audioWidth = Option.when(source.has("audio_patch_proj.weight"))(
+        dimensions("audio_patch_proj.weight").last
+      ),
       textWidth = dimensions("condition_proj.weight").last,
       ropeFrequencies = dimensions("rope.inv_freq").head,
       timeWidth = curve.fold(dimensions("time_embedder.proj_out.weight").head)(
         _.last
       ),
-      curveGrid = curve.map(_.head)
+      curveGrid = curve.map(_.head),
+      outputHeads = dimensions("final_layer.video_out.weight").head / videoWidth
     )
   }
 }
@@ -510,8 +556,10 @@ final class MiniMaxH3 private (
     */
   var onBlock: (Int, Int) => Unit = (_, _) => ()
 
-  /** The transformer this checkpoint is: keyframes or references. */
-  val partition: MiniMaxH3Partition = MiniMaxH3Partition.of(path, source)
+  /** The transformer this checkpoint is: keyframes or references (a video
+    * checkpoint's question only).
+    */
+  lazy val partition: MiniMaxH3Partition = MiniMaxH3Partition.of(path, source)
 
   /** A weight file's layers, as the blocks read them: the transformer's or its
     * ControlNet's.
@@ -643,7 +691,8 @@ final class MiniMaxH3 private (
   }
 
   private val videoIn = affineLayer("video_patch_proj", c.hidden)
-  private val audioIn = affineLayer("audio_patch_proj", c.hidden)
+  private val audioIn =
+    c.audioWidth.map(_ => affineLayer("audio_patch_proj", c.hidden))
   private val textIn = affineLayer("condition_proj", c.hidden)
   private val refiner =
     (0 until c.refinerBlocks).map(i =>
@@ -663,8 +712,10 @@ final class MiniMaxH3 private (
   private val finalNorm = floats("final_layer.norm.weight", c.hidden)
   private val finalModulation =
     new Modulation("final_layer.adaln_proj.linear", 2L * c.hidden, own)
-  private val videoHead = affineLayer("final_layer.video_out", c.videoWidth)
-  private val audioHead = affineLayer("final_layer.audio_out", c.audioWidth)
+  private val videoHead =
+    affineLayer("final_layer.video_out", c.videoWidth.toLong * c.outputHeads)
+  private val audioHead =
+    c.audioWidth.map(width => affineLayer("final_layer.audio_out", width))
   private val timeIn = Option.when(c.curveGrid.isEmpty)(
     affineLayer("time_embedder.proj_in", c.hidden)
   )
@@ -807,11 +858,12 @@ final class MiniMaxH3 private (
       ) ++
       Seq(
         "video_patch_proj" -> videoIn.weight,
-        "audio_patch_proj" -> audioIn.weight,
         "condition_proj" -> textIn.weight,
-        "final_layer.video_out" -> videoHead.weight,
-        "final_layer.audio_out" -> audioHead.weight
-      ) ++ timeIn.map("time_embedder.proj_in" -> _.weight) ++
+        "final_layer.video_out" -> videoHead.weight
+      ) ++ audioIn.map("audio_patch_proj" -> _.weight) ++
+      audioHead.map("final_layer.audio_out" -> _.weight) ++ timeIn.map(
+        "time_embedder.proj_in" -> _.weight
+      ) ++
       timeOut.map("time_embedder.proj_out" -> _.weight) ++
       control.toSeq.flatMap(_.sites)).toMap
 
@@ -1195,14 +1247,96 @@ final class MiniMaxH3 private (
       references: Seq[MiniMaxH3ConditionRows] = Nil,
       control: Option[MiniMaxH3ControlRows] = None
   ): Unit = {
+    val width = c.audioWidth.getOrElse(
+      throw new IllegalArgumentException(
+        "velocity: this is MiniMax-H3-Image's transformer, which makes no sound"
+      )
+    )
+    require(
+      audioRows.shape == Shape.of(layout.audioRows, width) &&
+        audioOut.shape == audioRows.shape,
+      s"velocity: audio ${audioRows.shape} into ${audioOut.shape} for $layout"
+    )
+    forward(
+      layout,
+      text,
+      videoRows,
+      videoTime,
+      videoOut,
+      Some(Sound(audioRows, audioTime, audioOut)),
+      conditions,
+      references,
+      control,
+      None
+    )
+  }
+
+  /** MiniMax-H3-Image's velocity for the step from `sigma` to `next`: the
+    * picture's `rows` (one latent frame of `layout`, no audio) at `t = 1 −
+    * sigma`, its references' rows at their level, into `out`, through the
+    * output heads that step combines (`MiniMaxH3Config.pddWeights`; the one
+    * head of a checkpoint with one).
+    */
+  def pictureVelocity(
+      layout: MiniMaxH3Layout,
+      text: Tensor,
+      rows: Tensor,
+      sigma: Float,
+      next: Float,
+      out: Tensor,
+      references: Seq[MiniMaxH3ConditionRows] = Nil
+  ): Unit = {
+    require(
+      layout.frames == 1 && layout.audioLatents == 0 &&
+        layout.conditions.isEmpty,
+      s"pictureVelocity: $layout is no picture's"
+    )
+    forward(
+      layout,
+      text,
+      rows,
+      1 - sigma,
+      out,
+      None,
+      Nil,
+      references,
+      None,
+      Option.when(c.outputHeads > 1)(
+        MiniMaxH3Config.pddWeights(sigma, next, c.outputHeads)
+      )
+    )
+  }
+
+  /** The generated sound's rows, the timestep they run at, and their
+    * velocity's.
+    */
+  final private case class Sound(rows: Tensor, time: Float, out: Tensor)
+
+  /** The velocities of `layout`'s video (and `sound`, when the model makes
+    * one), the video head's output the `heads`-weighted sum of its heads when
+    * given.
+    */
+  private def forward(
+      layout: MiniMaxH3Layout,
+      text: Tensor,
+      videoRows: Tensor,
+      videoTime: Float,
+      videoOut: Tensor,
+      sound: Option[Sound],
+      conditions: Seq[MiniMaxH3ConditionRows],
+      references: Seq[MiniMaxH3ConditionRows],
+      control: Option[MiniMaxH3ControlRows],
+      heads: Option[Array[Float]]
+  ): Unit = {
     val (length, audio, video) =
       (layout.textTokens, layout.audioRows, layout.videoRows)
+    val audioWidth = c.audioWidth.getOrElse(0)
     require(
       text.shape == Shape.of(length, c.hidden) &&
         videoRows.shape == Shape.of(video, c.videoWidth) &&
-        audioRows.shape == Shape.of(audio, c.audioWidth) &&
-        videoOut.shape == videoRows.shape && audioOut.shape == audioRows.shape,
-      s"velocity: text ${text.shape}, video ${videoRows.shape}, audio ${audioRows.shape} for $layout"
+        videoOut.shape == videoRows.shape &&
+        (sound.isDefined || audio == 0),
+      s"velocity: text ${text.shape}, video ${videoRows.shape} for $layout"
     )
     require(
       conditions.size == layout.conditions.size &&
@@ -1211,7 +1345,7 @@ final class MiniMaxH3 private (
             Shape.of(laid.videoFrames * layout.rowsPerFrame, c.videoWidth)
           ) && supplied.audio
             .map(_.shape) == Option.when(laid.audioLatents > 0)(
-            Shape.of(2 * laid.audioLatents, c.audioWidth)
+            Shape.of(2 * laid.audioLatents, audioWidth)
           )
         },
       s"velocity: condition rows ${conditions
@@ -1223,11 +1357,16 @@ final class MiniMaxH3 private (
           supplied.video.map(_.shape) == Option.when(laid.videoRows > 0)(
             Shape.of(laid.videoRows, c.videoWidth)
           ) && supplied.audio.map(_.shape) == Option.when(laid.audioRows > 0)(
-            Shape.of(laid.audioRows, c.audioWidth)
+            Shape.of(laid.audioRows, audioWidth)
           )
         },
       s"velocity: reference rows ${references
           .map(r => (r.video.map(_.shape), r.audio.map(_.shape)))} for $layout"
+    )
+    require(
+      sound.isDefined || layout.conditions.forall(_.audioLatents == 0) &&
+        layout.references.forall(_.audioRows == 0),
+      s"velocity: sounds in $layout for a model that makes none"
     )
     val controlled = control.map { input =>
       val net = this.control.getOrElse(
@@ -1248,21 +1387,29 @@ final class MiniMaxH3 private (
     try {
       val conditionVideoTime =
         math.max(videoTime, MiniMaxH3Config.VideoConditionTime)
-      val conditionAudioTime =
-        math.max(audioTime, MiniMaxH3Config.AudioConditionTime)
-      val timesteps = (Seq(videoTime, audioTime) ++
+      val conditionAudioTime = sound.map(generated =>
+        math.max(generated.time, MiniMaxH3Config.AudioConditionTime)
+      )
+      val timesteps = (Seq(videoTime) ++ sound.map(_.time) ++
         Option.when(
           layout.conditions.exists(_.videoFrames > 0) ||
             layout.references.exists(_.videoRows > 0)
         )(conditionVideoTime) ++
-        Option.when(
+        conditionAudioTime.filter(_ =>
           layout.conditions.exists(_.audioLatents > 0) ||
             layout.references.exists(_.audioRows > 0)
-        )(conditionAudioTime)).distinct
-      val (videoRow, audioRow) =
-        (timesteps.indexOf(videoTime), timesteps.indexOf(audioTime))
+        )).distinct
+      val videoRow = timesteps.indexOf(videoTime)
       def row(timestep: Int, modality: Int) =
         timestep * MiniMaxH3Config.Modalities + modality
+      def audioSpan(start: Int, count: Int) =
+        conditionAudioTime.map(time =>
+          Span(
+            start,
+            count,
+            row(timesteps.indexOf(time), MiniMaxH3Config.Audio)
+          )
+        )
       // text in runs: the vision blocks' rows as video
       val textSpans = {
         val vision = layout.visionRows.sorted
@@ -1289,7 +1436,7 @@ final class MiniMaxH3 private (
       val conditionSpans =
         layout.conditions.zip(layout.conditionStarts).flatMap {
           case (condition, (videoAt, audioAt)) =>
-            Seq(
+            (Seq(
               Span(
                 videoAt,
                 condition.videoFrames * layout.rowsPerFrame,
@@ -1297,43 +1444,31 @@ final class MiniMaxH3 private (
                   timesteps.indexOf(conditionVideoTime),
                   MiniMaxH3Config.Video
                 )
-              ),
-              Span(
-                audioAt,
-                2 * condition.audioLatents,
-                row(
-                  timesteps.indexOf(conditionAudioTime),
-                  MiniMaxH3Config.Audio
-                )
               )
-            ).filter(_.count > 0)
+            ) ++ audioSpan(audioAt, 2 * condition.audioLatents))
+              .filter(_.count > 0)
         }
       val referenceSpans =
         layout.references.zip(layout.referenceStarts).flatMap {
           case (reference, (videoAt, audioAt)) =>
-            Seq(
-              Span(
-                audioAt,
-                reference.audioRows,
-                row(
-                  timesteps.indexOf(conditionAudioTime),
-                  MiniMaxH3Config.Audio
-                )
-              ),
-              Span(
-                videoAt,
-                reference.videoRows,
-                row(
-                  timesteps.indexOf(conditionVideoTime),
-                  MiniMaxH3Config.Video
-                )
+            (audioSpan(audioAt, reference.audioRows).toSeq :+ Span(
+              videoAt,
+              reference.videoRows,
+              row(
+                timesteps.indexOf(conditionVideoTime),
+                MiniMaxH3Config.Video
               )
-            ).filter(_.count > 0)
+            )).filter(_.count > 0)
         }
-      val spans = textSpans ++ conditionSpans ++ referenceSpans ++ Seq(
-        Span(layout.audioStart, audio, row(audioRow, MiniMaxH3Config.Audio)),
+      val spans = textSpans ++ conditionSpans ++ referenceSpans ++
+        sound.map(generated =>
+          Span(
+            layout.audioStart,
+            audio,
+            row(timesteps.indexOf(generated.time), MiniMaxH3Config.Audio)
+          )
+        ) :+
         Span(layout.videoStart, video, row(videoRow, MiniMaxH3Config.Video))
-      )
       val embedded = embed(timesteps, small)
       // the packed sequence
       val stream = w.x.prefix(tokens, f)
@@ -1350,7 +1485,7 @@ final class MiniMaxH3 private (
             )
           )
           supplied.audio.foreach(rows =>
-            audioIn(
+            audioIn.get(
               ops,
               rows,
               stream.rows(audioAt, rows.shape.dimensions.head),
@@ -1358,7 +1493,14 @@ final class MiniMaxH3 private (
             )
           )
       }
-      audioIn(ops, audioRows, stream.rows(layout.audioStart, audio), updates)
+      sound.foreach(generated =>
+        audioIn.get(
+          ops,
+          generated.rows,
+          stream.rows(layout.audioStart, audio),
+          updates
+        )
+      )
       videoIn(ops, videoRows, stream.rows(layout.videoStart, video), updates)
       // the rotary angles: (t, h, w) × each axis' frequencies
       val positions = layout.positions
@@ -1427,19 +1569,38 @@ final class MiniMaxH3 private (
         ops.modulate(part, row.rows(1, 1).view(f), row.rows(0, 1).view(f), part)
         layer(ops, part, out, updates)
       }
-      head(
-        layout.videoStart,
-        video,
-        videoRow,
-        videoHead,
-        videoOut
-      )
-      head(
-        layout.audioStart,
-        audio,
-        audioRow,
-        audioHead,
-        audioOut
+      heads match {
+        case None =>
+          head(layout.videoStart, video, videoRow, videoHead, videoOut)
+        case Some(weights) =>
+          // every head side by side, then their weighted sum, by columns
+          val width = c.videoWidth.toLong
+          def keep(shape: Shape) = {
+            val tensor = ops.allocate(DType.F32, shape)
+            small += tensor
+            tensor
+          }
+          val all = keep(Shape.of(video, width * c.outputHeads))
+          head(layout.videoStart, video, videoRow, videoHead, all)
+          val byColumn = keep(Shape.of(width * c.outputHeads, video))
+          ops.transpose(all, byColumn)
+          val sum = keep(Shape.of(width, video))
+          ops.zero(sum)
+          weights.zipWithIndex.filter(_._1 != 0f).foreach { (weight, i) =>
+            val part = byColumn.rows(i * width, width)
+            ops.scale(part, weight, part)
+            ops.add(sum, part, sum)
+          }
+          ops.transpose(sum, videoOut)
+      }
+      sound.foreach(generated =>
+        head(
+          layout.audioStart,
+          audio,
+          timesteps.indexOf(generated.time),
+          audioHead.get,
+          generated.out
+        )
       )
     } finally small.foreach(ops.release)
   }
@@ -1478,11 +1639,14 @@ object MiniMaxH3 {
       Seq(
         "final_layer.adaln_proj.linear",
         "video_patch_proj",
-        "audio_patch_proj",
         "condition_proj",
-        "final_layer.video_out",
-        "final_layer.audio_out"
+        "final_layer.video_out"
       ) ++ Option
+        .when(c.audioWidth.isDefined)(
+          Seq("audio_patch_proj", "final_layer.audio_out")
+        )
+        .toSeq
+        .flatten ++ Option
         .when(c.curveGrid.isEmpty)(
           Seq("time_embedder.proj_in", "time_embedder.proj_out")
         )
@@ -1521,7 +1685,9 @@ object MiniMaxH3 {
     val source = WeightSource.open(ops, path)
     val control = controlNet.map(file => WeightSource.open(ops, file))
     try {
-      if (!MiniMaxH3Config.holds(source))
+      if (
+        !MiniMaxH3Config.holds(source) && !MiniMaxH3Config.holdsPicture(source)
+      )
         throw new FormatException(
           s"$path is no MiniMax H3 checkpoint (no video_patch_proj.weight)"
         )

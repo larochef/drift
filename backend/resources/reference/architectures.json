@@ -2333,6 +2333,70 @@
     ]
   },
   {
+    "id": "qwen4-35b-a3b",
+    "label": "Qwen4 35B-A3B (chat)",
+    "tool": "LlamaCpp",
+    "checkpoints": [
+      {
+        "name": "model",
+        "familyId": "qwen4-35b-a3b",
+        "flag": "-m",
+        "required": true,
+        "runners": [
+          
+        ]
+      },
+      {
+        "name": "mmproj",
+        "familyId": "qwen4-35b-a3b-mmproj",
+        "flag": "--mmproj",
+        "required": false,
+        "runners": [
+          
+        ]
+      },
+      {
+        "name": "mtp",
+        "familyId": "qwen4-35b-a3b",
+        "flag": "--spec-draft-model",
+        "required": false,
+        "runners": [
+          
+        ]
+      }
+    ],
+    "defaultParameters": {
+      "-c": "131072",
+      "-ngl": "99",
+      "--spec-type": "draft-mtp",
+      "--spec-draft-n-max": "2"
+    },
+    "civitaiBaseModels": [
+      
+    ],
+    "tags": [
+      "llm"
+    ],
+    "builtIn": true,
+    "pixelDiffusionDecoder": false,
+    "initImage": true,
+    "referenceImages": "Unused",
+    "promptingNotes": null,
+    "assistantTemplateId": null,
+    "huggingFaceBaseModels": [
+      "Qwen/Qwen4-35B-A3B"
+    ],
+    "modelScopeBaseModels": [
+      
+    ],
+    "sizeMultiple": 16,
+    "modelKind": "qwen4exp",
+    "runners": [
+      "LlamaCpp",
+      "DriftRunner"
+    ]
+  },
+  {
     "id": "qwen3.8-27b",
     "label": "Qwen3.8 27B (chat)",
     "tool": "LlamaCpp",
@@ -2613,6 +2677,86 @@
     "modelScopeBaseModels": [],
     "sizeMultiple": 16,
     "modelKind": "moss-image",
+    "runners": [
+      "SdCpp",
+      "DriftRunner"
+    ]
+  },
+  {
+    "id": "minimax-h3-image",
+    "label": "MiniMax-H3-Image",
+    "tool": "SdCpp",
+    "checkpoints": [
+      {
+        "name": "diffusion",
+        "familyId": "minimax-h3-image-diffusion",
+        "flag": "--diffusion-model",
+        "required": true,
+        "runners": []
+      },
+      {
+        "name": "vae",
+        "familyId": "minimax-h3-image-vae",
+        "flag": "--vae",
+        "required": true,
+        "runners": []
+      },
+      {
+        "name": "llm",
+        "familyId": "qwen3-vl-32b",
+        "flag": "--llm",
+        "required": true,
+        "runners": []
+      },
+      {
+        "name": "tokenizer",
+        "familyId": "qwen3-tokenizer",
+        "flag": "--tokenizer",
+        "required": true,
+        "runners": [
+          "DriftRunner"
+        ]
+      },
+      {
+        "name": "llm vision",
+        "familyId": "qwen3-vl-32b-mmproj",
+        "flag": "--llm_vision",
+        "required": false,
+        "runners": [
+          "DriftRunner"
+        ]
+      }
+    ],
+    "defaultParameters": {
+      "-W": "2048",
+      "-H": "2048",
+      "--steps": "6",
+      "--cfg-scale": "1.0",
+      "--sampling-method": "euler",
+      "--rng": "cpu",
+      "--mmap": "",
+      "--diffusion-fa": ""
+    },
+    "civitaiBaseModels": [
+      "MiniMax H3 Image"
+    ],
+    "tags": [
+      "image"
+    ],
+    "builtIn": true,
+    "pixelDiffusionDecoder": false,
+    "initImage": true,
+    "referenceImages": "Edit",
+    "promptingNotes": "Wants a detailed English description of the whole picture (MiniMax's API expands every short prompt into one first): subject and action, appearance, setting, framing, medium, lighting and palette, text to render in quotes. Edits name the reference images <Picture 1>, <Picture 2> and so on in the order given, up to 16, and say what changes and what stays. Distilled to 6 steps at CFG 1: no negative prompt, no flow shift. Sides are multiples of 32; it works from about 4 megapixels and is best near 16 (4096 × 4096, 4736 × 3552, 5472 × 3072): drift's runner generates a smaller picture on a 4-megapixel canvas and resizes it back, sd-cpp generates at the size asked.",
+    "assistantTemplateId": null,
+    "huggingFaceBaseModels": [
+      "MiniMaxAI/MiniMax-H3-Image"
+    ],
+    "modelScopeBaseModels": [
+      "MiniMax/MiniMax-H3-Image"
+    ],
+    "sizeMultiple": 32,
+    "modelKind": "minimax-h3-image",
     "runners": [
       "SdCpp",
       "DriftRunner"

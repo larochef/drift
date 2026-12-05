@@ -249,7 +249,10 @@ final private[services] class AssistantReplies(
 
     ChatStreaming.start(
       sessionId,
-      ChatRequest(AssistantReplies.alternating(messages)),
+      ChatRequest(
+        AssistantReplies.alternating(messages),
+        reasoningEffort = properties.reasoningEffortNow
+      ),
       controller
     )(apply)(settle)
   }

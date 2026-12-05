@@ -79,9 +79,9 @@ answers follow the exact maths more closely than llama.cpp's: the model's
 inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
 8-bit inputs as in the fork that made the format.
 
-- **Images: Krea 2, FLUX 3 Image Klein, MOSS-Image, FLUX.2 [klein] and [dev], Qwen Image 2.1, HiDream O1,
+- **Images: Krea 2, FLUX 3 Image Klein, MOSS-Image, MiniMax-H3-Image, FLUX.2 [klein] and [dev], Qwen Image 2.1, HiDream O1,
   Mage-Flow, Nucleus-Image, LLaDA-Image, GRN and PiD; video: MiniMax H3, Wan 2.2 A14B and LTX 2.5.** A second runtime, **drift runner, images (gfx1151)**, runs Krea 2,
-  FLUX 3 Image Klein, MOSS-Image, FLUX.2 [klein] 9B, FLUX.2 [dev], Qwen Image 2.1, HiDream O1, Mage-Flow, Nucleus-Image, LLaDA-Image, GRN, PiD 1.5,
+  FLUX 3 Image Klein, MOSS-Image, MiniMax-H3-Image, FLUX.2 [klein] 9B, FLUX.2 [dev], Qwen Image 2.1, HiDream O1, Mage-Flow, Nucleus-Image, LLaDA-Image, GRN, PiD 1.5,
   MiniMax H3, Wan 2.2 14B and LTX 2.5 configurations in
   place of sd-cpp: pick
   it in the launch control. It tells them apart by the checkpoint, and reads
@@ -107,6 +107,17 @@ inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
     is 5 unless `--flow-shift` gives another; with CFG the negative prompt
     runs without block 22, as OpenMOSS's pipeline does. Its text encoder is
     Qwen3.5-9B and its VAE FLUX.2's.
+  - **MiniMax-H3-Image** (6 distilled steps at CFG 1) does text to image,
+    edits with up to 16 reference images, which the prompt names
+    `<Picture 1>`, `<Picture 2>` and so on in the order given, img2img with
+    a mask, and LoRAs. It works from 4 megapixels: a smaller size is
+    generated on a 4-megapixel canvas at the same aspect and resized back,
+    as MiniMax's own pipeline does (sd-cpp generates at the size asked).
+    Another step count spreads over the same curve. It runs no negative
+    prompt and ignores `--flow-shift`. Its text encoder is MiniMax H3's
+    Qwen3-VL-32B, whose vision tower reads the references, and its VAE the
+    image VAE, not H3's video one. About 12 s a step at 2048², about 17 %
+    faster than sd-cpp.
   - **FLUX.2 [klein]** does text to image (about 40% faster than sd-cpp),
     img2img, reference images and LoRAs (ComfyUI's, BFL's or diffusers'
     names), all faster than sd-cpp: about half its time for text to image,
@@ -236,7 +247,10 @@ inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
   ROCmFP4, about 110 tokens per second on code and 90 on prose instead of 80
   (2 drafts); on Qwen 3.8
   27B ROCmFP4 with its MTP-only file, 28–34 instead of 13.5 on code and 21 on
-  prose (2 to 4 drafts; fewer drafts suit prose).
+  prose (2 to 4 drafts; fewer drafts suit prose); on Qwen 4 35B-A3B
+  UD-Q4_K_XL, about 77–80 on code and reasoning and 67–70 on French prose
+  instead of 55 (2 drafts; more than 7 drafts no longer give exactly the
+  same answer).
 - **Prefix cache.** A conversation's next message only runs its new tokens,
   since the earlier ones are kept from the previous reply. When the chat
   template rewrites the last reply (Qwen 3.6 with thinking off), it resumes

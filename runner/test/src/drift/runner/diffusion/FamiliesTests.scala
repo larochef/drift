@@ -33,6 +33,7 @@ object FamiliesTests extends TestSuite {
         "llada_image" -> "LLaDA-Image",
         "krea2" -> "Krea 2",
         "minimax_h3" -> "MiniMax H3",
+        "minimax_h3_image" -> "MiniMax-H3-Image",
         "wan" -> "Wan",
         "ltx_transformer" -> "LTX 2.5",
         "seedvr2" -> "SeedVR2",

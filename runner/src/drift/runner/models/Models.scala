@@ -37,7 +37,9 @@ object Models {
       "qwen3_5_moe_text" -> Qwen35.open,
       "qwen4exp" -> Qwen4Exp.open,
       "qwen4_exp" -> Qwen4Exp.open,
-      "qwen4_exp_text" -> Qwen4Exp.open
+      "qwen4_exp_text" -> Qwen4Exp.open,
+      "qwen4_moe" -> Qwen4Exp.open,
+      "qwen4_moe_text" -> Qwen4Exp.open
     )
 
   /** `draftModel`: an MTP head in a file of its own, for models that take one.

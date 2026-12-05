@@ -198,7 +198,8 @@ class AssistantComposer(
       cls := "level is-mobile",
       div(
         cls := "level-left",
-        div(cls := "level-item", fileAttach)
+        div(cls := "level-item", fileAttach),
+        div(cls := "level-item", ReasoningEffortPicker(service).element)
       ),
       div(
         cls := "level-right",

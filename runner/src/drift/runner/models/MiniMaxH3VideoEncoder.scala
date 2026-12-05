@@ -11,9 +11,13 @@ import java.nio.file.Path
   * from it under its own generator, rounded through F16 (diffusers'
   * `encode_vae_condition`, the released recipe for keyframes and references).
   */
+/** How a posterior becomes latents: its mean, or a draw — off a generator of
+  * its own seed, or off one the caller goes on drawing from.
+  */
 enum Posterior {
   case Mean
   case Sample(seed: Long)
+  case Drawn(random: TorchRandom)
 }
 
 /** MiniMax H3's video VAE encoder (diffusers' `MiniMaxH3VideoEncoder3d` and
@@ -34,7 +38,8 @@ enum Posterior {
   *     latent frames dropped: `17n + 5` frames give `5n + 2`; one frame goes
   *     through alone.
   *   - Pixels in [−1, 1] → ImageNet-normalized; latents normalized by the
-  *     file's `latents_mean` and `latents_std`.
+  *     file's `latents_mean` and `latents_std` (the released ones for the image
+  *     VAE, whose file has none: its encoder is this one).
   * F16 weights (as the file stores them) and patches, F32 sums: BF16 ones move
   * the latents by a few percent (the reference runs in F32).
   */
@@ -120,8 +125,8 @@ final class MiniMaxH3VideoEncoder private (
 
   /** The latent channels (half the moments). */
   val latentChannels: Int = moments / 2
-  private val latentMean = weights.values("latents_mean")
-  private val latentStd = weights.values("latents_std")
+  private val (latentMean, latentStd) =
+    MiniMaxH3Vae.latentStatistics(source, weights.values)
   private val pixelNormalization = weights.f32(
     Shape.of(2, 3),
     Array.tabulate(6) { i =>
@@ -317,6 +322,7 @@ final class MiniMaxH3VideoEncoder private (
       case Posterior.Mean         => None
       case Posterior.Sample(seed) =>
         Some(new TorchRandom(seed).normal(voxels * c))
+      case Posterior.Drawn(random) => Some(random.normal(voxels * c))
     }
     Array.tabulate(voxels * c) { i =>
       val (voxel, channel) = (i / c, i % c)

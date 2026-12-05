@@ -65,15 +65,15 @@ object shared extends Module {
   }
 }
 
-/** What a server and what drives it say to each other (`specs/55`): the jobs
-  * of sd-server's native protocol, which drift's runner speaks too, as types
-  * the backend and the runner both build on.
+/** What a server and what drives it say to each other (`specs/55`): the jobs of
+  * sd-server's native protocol, which drift's runner speaks too, as types the
+  * backend and the runner both build on.
   */
 object protocol extends BaseScala {
   def mvnDeps: T[Seq[Dep]] = Seq(
     mvn"com.softwaremill.sttp.tapir::tapir-core:$tapirV",
     mvn"com.softwaremill.sttp.tapir::tapir-jsoniter-scala:$tapirV",
-    mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:$jsoniterV"
+    mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:$jsoniterV",
   )
   override def compileMvnDeps: T[Seq[Dep]] = Seq(
     mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-macros:$jsoniterV"
@@ -244,7 +244,7 @@ object runner extends BaseScala with RunnerJvm {
     // The server's libraries log through SLF4J; the runner's log is what it
     // prints itself, so theirs goes nowhere rather than to a warning that no
     // logger is bound.
-    mvn"org.slf4j:slf4j-nop:2.0.19"
+    mvn"org.slf4j:slf4j-nop:2.0.19",
   )
 
   /** The TheRock tree: `DRIFT_ROCM_ROOT`, else the newest stable gfx1151 build

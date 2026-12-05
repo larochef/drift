@@ -118,10 +118,12 @@ class AssistantService(val library: PromptTemplateService) {
   }
 
   export sessionProperties.{
+    chooseReasoningEffort,
     clearProperties,
     loadProperties,
     properties,
-    propertiesError
+    propertiesError,
+    reasoningEffort
   }
 
   export replies.{compact, retry, send, stop, streaming}

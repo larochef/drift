@@ -105,11 +105,17 @@ class RecipeSeeding(
 
   private def applyVaeTiling(vae: VaeTilingParameters): Unit = {
     vaeTilingEnabledVar.set(vae.enabled)
-    vaeTileSizeXVar.set(if (vae.tileSizeX == 0) "" else vae.tileSizeX.toString)
-    vaeTileSizeYVar.set(if (vae.tileSizeY == 0) "" else vae.tileSizeY.toString)
+    vaeTileSizeXVar.set(if (vae.tileSizeW == 0) "" else vae.tileSizeW.toString)
+    vaeTileSizeYVar.set(
+      if (vae.tileSizeH == 0) "" else vae.tileSizeH.toString
+    )
     vaeTargetOverlapVar.set(vae.targetOverlap.toString)
-    vaeRelSizeXVar.set(if (vae.relSizeX == 0.0) "" else vae.relSizeX.toString)
-    vaeRelSizeYVar.set(if (vae.relSizeY == 0.0) "" else vae.relSizeY.toString)
+    vaeRelSizeXVar.set(
+      if (vae.relSizeW == 0.0) "" else vae.relSizeW.toString
+    )
+    vaeRelSizeYVar.set(
+      if (vae.relSizeH == 0.0) "" else vae.relSizeH.toString
+    )
     vaeTemporalTilingVar.set(vae.temporalTiling)
     vaeExtraTilingArgsVar.set(vae.extraTilingArgs)
   }

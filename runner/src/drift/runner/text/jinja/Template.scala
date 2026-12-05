@@ -599,6 +599,28 @@ private object Builtins {
         Items(
           value.iterate.filter(item => keep(item) == (name == "selectattr"))
         )
+      // Jinja's: stable, by the items or one attribute of each, text without
+      // case unless case_sensitive
+      case "sort" =>
+        val reverse = argument(0, "reverse").exists(_.truthy)
+        val caseSensitive = argument(1, "case_sensitive").exists(_.truthy)
+        val key = (item: Value) => {
+          val sorted = argument(2, "attribute")
+            .fold(item)(attribute => Builtins.item(item, attribute))
+          sorted match {
+            case Text(text) if !caseSensitive => Text(text.toLowerCase)
+            case other                        => other
+          }
+        }
+        val ordering =
+          Ordering.fromLessThan[Value]((a, b) =>
+            Value.compare(key(a), key(b)) < 0
+          )
+        Items(
+          value.iterate.sorted(using
+            if (reverse) ordering.reverse else ordering
+          )
+        )
       case other => fail(s"no filter named '$other'")
     }
   }

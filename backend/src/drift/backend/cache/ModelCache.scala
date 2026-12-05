@@ -147,22 +147,22 @@ class ModelCache(
   private def firstPresent(candidates: List[Path]): CacheEntry =
     candidates.find(isComplete).map(present).getOrElse(CacheEntry.Absent)
 
-  /** A readable file and, for a split model's index, every shard beside it
-    * (`specs/34-sharded-safetensors.md`): an index whose shards are still
+  /** A readable file and, for a split model, every other file beside it
+    * (`specs/34-sharded-safetensors.md`): a model whose parts are still
     * downloading is not a model yet.
     */
   private def isComplete(p: Path): Boolean =
     isReadableFile(p) &&
       (!Option(p.getFileName).exists(name =>
-        ShardedSafetensors.isIndex(name.toString)
-      ) || SafetensorsIndex.completeShards(p).isDefined)
+        ModelParts.isSplit(name.toString)
+      ) || ModelParts.complete(p).isDefined)
 
-  /** A split model weighs its shards. */
+  /** A split model weighs its parts. */
   private def present(p: Path): CacheEntry =
     CacheEntry.Present(
       p,
-      SafetensorsIndex
-        .completeShards(p)
+      ModelParts
+        .complete(p)
         .getOrElse(List(p))
         .map(file =>
           try Files.size(file)

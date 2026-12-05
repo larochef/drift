@@ -115,6 +115,7 @@ object ChatTemplateTests extends TestSuite {
     test("Qwen3") { check("qwen3") }
     test("Qwen 3.6") { check("qwen3.6") }
     test("Qwen 3.8 Flash Next") { check("qwen3.8") }
+    test("Qwen 4") { check("qwen4") }
     test("Gemma 4") { check("gemma4") }
     test("gpt-oss") { check("gpt-oss") }
   }

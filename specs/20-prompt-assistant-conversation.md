@@ -55,6 +55,14 @@ version vN → generate → look → ask the assistant → proposal → apply �
 - **Retry** on the newest reply when it failed or was stopped; a request that
   fails mid-stream keeps the partial text.
 - With no assistant live the drawer is closed; the model bar offers one.
+- **Thinking level**: for a model whose chat template takes a
+  `reasoning_effort` and lists its values (Qwen 4: xhigh, high, low, off), the
+  composer shows a **Thinking** select: the model's default, or one of its
+  levels, sent with every request from then on as
+  `chat_template_kwargs.reasoning_effort`. The levels come from the template
+  the live server reports (`/props`), so any model that lists them gets the
+  select; one that reads the variable without listing them gets none. The
+  choice outlives a model change and is sent only to a model that takes it.
 
 ## Shape
 
@@ -78,6 +86,10 @@ version vN → generate → look → ask the assistant → proposal → apply �
   ignoring case, punctuation and filler), `workspace/VersionHistory`
   (the compare modal). `GenerationPanel` publishes the working prompt, the
   target and the CFG and clears them on unmount.
+- Thinking level: `AssistantProperties.reasoningEfforts` (backend
+  `assistant/ReasoningEfforts.offered`, from `/props`' `chat_template`),
+  `ChatRequest.reasoningEffort`, `assistant/ReasoningEffortPicker`; the
+  runner's `/props` gives its template too.
 
 ## Notes
 

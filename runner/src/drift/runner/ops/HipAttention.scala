@@ -227,7 +227,8 @@ private[ops] trait HipAttention extends HipBase {
       "sinks",
       "out",
       "partial_o",
-      "partial_ml"
+      "partial_ml",
+      "selected"
     )
       .map(ADDRESS.withName(_)) ++
       Seq(
@@ -246,7 +247,9 @@ private[ops] trait HipAttention extends HipBase {
         JAVA_FLOAT.withName("softcap"),
         JAVA_INT.withName("splits"),
         JAVA_INT.withName("token_tiles"),
-        JAVA_INT.withName("first_group")
+        JAVA_INT.withName("first_group"),
+        JAVA_INT.withName("selected_words"),
+        JAVA_INT.withName("selection_block")
       ))*
   )
 
@@ -312,7 +315,8 @@ private[ops] trait HipAttention extends HipBase {
       queryStart: Int,
       keyCount: Int,
       attention: Attention,
-      out: Tensor
+      out: Tensor,
+      selection: Option[KeySelection]
   ): Unit = {
     val (tokens, qHeads) = Ops.checkAttention(
       q,
@@ -321,7 +325,8 @@ private[ops] trait HipAttention extends HipBase {
       queryStart,
       keyCount,
       attention,
-      out
+      out,
+      selection
     )
     val dimension = cache.headDimension
     require(
@@ -341,7 +346,8 @@ private[ops] trait HipAttention extends HipBase {
     )
     // many rows: the tiled kernel, its waves sharing the keys and values
     val tiled = Option.when(
-      !tokenTiles && rows >= TiledMinimumRows && dimension <= 128
+      !tokenTiles && rows >= TiledMinimumRows && dimension <= 128 &&
+        selection.isEmpty
     )(
       (s"attention_tiled_d$dimension", TiledWaves)
     )
@@ -385,6 +391,12 @@ private[ops] trait HipAttention extends HipBase {
       address("out", pointer(out))
       address("partial_o", partialO)
       address("partial_ml", partialMl)
+      address(
+        "selected",
+        selection.fold(MemorySegment.NULL)(s => pointer(s.bits))
+      )
+      int("selected_words", selection.fold(0)(_.bits.shape.last.toInt))
+      int("selection_block", selection.fold(1)(_.blockSize))
       int("tokens", tokens)
       int("q_heads", qHeads)
       int("kv_heads", cache.kvHeads)
@@ -431,5 +443,85 @@ private[ops] trait HipAttention extends HipBase {
           I32(dimension)
         )
     } finally arena.close()
+  }
+
+  def groupMean(x: Tensor, out: Tensor): Unit = {
+    val (groups, rows, columns) = Ops.checkGroupMean(x, out)
+    val count = groups.toLong * columns
+    launch(
+      kernel(attentionKernels, "group_mean"),
+      (count + 255) / 256,
+      256,
+      Pointer(pointer(x)),
+      Pointer(pointer(out)),
+      I32(groups),
+      I32(rows),
+      I32(columns)
+    )
+  }
+
+  /** `attention.hip`'s `SELECT_DIMENSION` and `SELECT_HEADS`. */
+  private val SelectDimension = 128
+  private val SelectHeads = 8
+
+  def selectKeyBlocks(
+      queries: Tensor,
+      blockKeys: Tensor,
+      queryStart: Int,
+      blockSize: Int,
+      budget: Int,
+      scale: Float,
+      selected: Tensor
+  ): Unit = {
+    val (tokens, heads, dimension, words) = Ops.checkSelectKeyBlocks(
+      queries,
+      blockKeys,
+      queryStart,
+      blockSize,
+      budget,
+      selected
+    )
+    require(
+      heads * dimension <= SelectHeads * SelectDimension,
+      s"selectKeyBlocks: $heads heads of $dimension; the kernel holds ${SelectHeads * SelectDimension} values"
+    )
+    // each token's scores, a row as long as the last token's blocks
+    val stride = (queryStart + tokens) / blockSize
+    val scores = scratch(0, 4L * tokens * math.max(stride, 1))
+    // rows of the indexer's width: scored across the GPU first
+    val scored = dimension == SelectDimension
+    if (scored && stride > budget)
+      launch(
+        kernel(attentionKernels, "score_key_blocks"),
+        Dim3(((stride + 7) / 8).toInt, tokens.toInt, 1),
+        256,
+        Pointer(pointer(queries)),
+        Pointer(pointer(blockKeys)),
+        Pointer(scores),
+        I32(heads),
+        I32(queryStart),
+        I32(blockSize),
+        I32(budget),
+        F32(scale),
+        I32(stride)
+      )
+    launch(
+      kernel(attentionKernels, "select_key_blocks"),
+      tokens.toLong,
+      256,
+      Pointer(pointer(queries)),
+      Pointer(pointer(blockKeys)),
+      Pointer(scores),
+      Pointer(pointer(selected)),
+      I32(heads),
+      I32(dimension),
+      I32(queryStart),
+      I32(blockSize),
+      I32(budget),
+      F32(scale),
+      I32(words),
+      I32(stride),
+      I32(if (scored) 1 else 0)
+    )
   }
 }

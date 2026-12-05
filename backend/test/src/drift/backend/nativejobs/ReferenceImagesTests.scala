@@ -114,6 +114,16 @@ object ReferenceImagesTests extends TestSuite {
       assert(sizeOf(sent.refImages.head) == (832, 1248))
     }
 
+    test("a model that sizes its references gets them as they are") {
+      val sent = ReferenceImages.prepared(
+        request,
+        architecture("minimax-h3-image"),
+        runtime("master-1147-3b0426f")
+      )
+      assert(sent.autoResizeRefImage == Some(false))
+      assert(sent.refImages == request.refImages)
+    }
+
     test(
       "an older build gets the reference letterboxed to the output's shape"
     ) {

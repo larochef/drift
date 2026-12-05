@@ -65,11 +65,11 @@ case class HiresRequest(
 case class VaeTilingRequest(
     enabled: Option[Boolean],
     temporalTiling: Option[Boolean],
-    tileSizeX: Option[Int],
-    tileSizeY: Option[Int],
+    tileSizeW: Option[Int],
+    tileSizeH: Option[Int],
     targetOverlap: Option[Double],
-    relSizeX: Option[Double],
-    relSizeY: Option[Double],
+    relSizeW: Option[Double],
+    relSizeH: Option[Double],
     extraTilingArgs: Option[String]
 )
 

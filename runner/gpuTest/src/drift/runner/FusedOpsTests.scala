@@ -171,6 +171,261 @@ object FusedOpsTests extends TestSuite {
         }
       }
     }
+    test("a block's output joining the residual streams") {
+      val (streams, width) = (4, Hidden)
+      Seq(1, 3).foreach { tokens =>
+        withHip { hip =>
+          val q8 = drift.runner.tensor.GgmlQuants.Q8_0
+          val k = 4096
+          val weight = hip.fromBytes(
+            q8,
+            Shape.of(width, k),
+            TestData.quantized(q8, width, k, 11)
+          )
+          val x = floats(hip, tokens, k, 12)
+          val writes = floats(hip, tokens, streams, 13)
+          val experts = 8
+          val expertOut = floats(hip, tokens * experts, width, 14)
+          val routeWeights = floats(hip, tokens, experts, 15)
+          val shared = drift.runner.ops.SharedExpert(
+            floats(hip, tokens, width, 16),
+            floats(hip, tokens, width, 17),
+            floats(hip, 1, width, 18).view(width)
+          )
+          def run(fused: Boolean): Seq[Array[Float]] = {
+            val residual = floats(hip, tokens, streams * width, 19)
+            val out = hip.allocate(DType.F32, Shape.of(tokens, width))
+            val into = drift.runner.ops.StreamsWrite(residual, writes)
+            if (fused) hip.linearIntoStreams(copied(hip, x), weight, out, into)
+            else {
+              hip.linear(copied(hip, x), weight, out)
+              hip.streamsCombine(residual, out, writes)
+            }
+            val afterLinear = hip.toFloats(residual)
+            if (fused)
+              hip.moeCombineIntoStreams(
+                expertOut,
+                routeWeights,
+                Some(shared),
+                out,
+                into
+              )
+            else {
+              hip.moeCombine(expertOut, routeWeights, Some(shared), None, out)
+              hip.streamsCombine(residual, out, writes)
+            }
+            Seq(afterLinear, hip.toFloats(residual))
+          }
+          val (expected, actual) = (run(false), run(true))
+          exactly(
+            s"$tokens tokens, after the projection",
+            expected(0),
+            actual(0)
+          )
+          exactly(s"$tokens tokens, after the experts", expected(1), actual(1))
+        }
+      }
+    }
+
+    test("Qwen 4's mixture of experts in one launch") {
+      import drift.runner.tensor.{GgmlQuants, KQuants}
+      val (experts, n, hidden, k, streams) = (16, 512, Hidden, 8, 4)
+      Seq((1, KQuants.Q4_K, KQuants.Q6_K), (3, KQuants.Q5_K, KQuants.Q5_K))
+        .foreach { (tokens, routed, downType) =>
+          withHip { hip =>
+            def weight(
+                dtype: drift.runner.tensor.DType,
+                shape: Shape,
+                seed: Long
+            ) =
+              hip.fromBytes(
+                dtype,
+                shape,
+                TestData.quantized(
+                  dtype,
+                  (shape.elementCount / shape.last).toInt,
+                  shape.last.toInt,
+                  seed
+                )
+              )
+            val q8 = GgmlQuants.Q8_0
+            val projections = drift.runner.ops.ExpertProjections(
+              floats(hip, experts, hidden, 30),
+              weight(routed, Shape.of(experts, n, hidden), 31),
+              weight(routed, Shape.of(experts, n, hidden), 32),
+              weight(downType, Shape.of(experts, hidden, n), 33),
+              weight(q8, Shape.of(1, n, hidden), 34),
+              weight(q8, Shape.of(1, n, hidden), 35),
+              weight(q8, Shape.of(hidden, n), 36),
+              floats(hip, 1, hidden, 37).view(hidden)
+            )
+            val x = floats(hip, tokens, hidden, 38)
+            val writes = floats(hip, tokens, streams, 39)
+            def run(fused: Boolean): Seq[Array[Float]] = {
+              def f32(rows: Int, cols: Int) =
+                hip.allocate(DType.F32, Shape.of(rows, cols))
+              val sharedIds = hip.allocate(DType.I32, Shape.of(tokens))
+              hip.zero(sharedIds)
+              val into = drift.runner.ops.ExpertActivations(
+                f32(tokens, experts),
+                hip.allocate(DType.I32, Shape.of(tokens, k)),
+                f32(tokens, k),
+                f32(tokens * k, n),
+                f32(tokens * k, hidden),
+                sharedIds,
+                f32(tokens, n),
+                f32(tokens, hidden)
+              )
+              val residual = floats(hip, tokens, streams * hidden, 40)
+              val out = f32(tokens, hidden)
+              val target = drift.runner.ops.StreamsWrite(residual, writes)
+              val input = copied(hip, x)
+              if (fused)
+                hip.mixtureIntoStreams(input, projections, into, out, target)
+              else {
+                hip.expertOutputs(input, projections, into)
+                hip.moeCombineIntoStreams(
+                  into.expertOut,
+                  into.routeWeights,
+                  Some(
+                    drift.runner.ops.SharedExpert(
+                      into.sharedOut,
+                      input,
+                      projections.sharedRouter
+                    )
+                  ),
+                  out,
+                  target
+                )
+              }
+              Seq(hip.toFloats(out), hip.toFloats(residual))
+            }
+            val (expected, actual) = (run(false), run(true))
+            exactly(
+              s"$tokens tokens $routed/$downType, the mixture",
+              expected(0),
+              actual(0)
+            )
+            exactly(
+              s"$tokens tokens $routed/$downType, the streams",
+              expected(1),
+              actual(1)
+            )
+          }
+        }
+    }
+
+    test("a draft head's Q4_K copy of Q6_K") {
+      withHip { hip =>
+        val (n, k) = (300, 2048)
+        val q6 = drift.runner.tensor.KQuants.Q6_K
+        val weight = hip.fromBytes(
+          q6,
+          Shape.of(n, k),
+          TestData.quantized(q6, n, k, 9)
+        )
+        val copy = hip.draftWeight(weight)
+        assert(copy.dtype == drift.runner.tensor.KQuants.Q4_K)
+        // the products of both against the same x: 4 bits of each 32's range
+        // and 6-bit scales against Q6_K's 6 bits
+        val x = floats(hip, 1, k, 10)
+        val Seq(exact, cheaper) = Seq(weight, copy).map { w =>
+          val out = hip.allocate(DType.F32, Shape.of(1, n))
+          hip.linear(x, w, out)
+          hip.toFloats(out)
+        }
+        def rms(values: Seq[Float]) =
+          math.sqrt(values.map(v => v.toDouble * v).sum / values.size)
+        val worst =
+          rms(exact.indices.map(i => exact(i) - cheaper(i))) / rms(exact.toSeq)
+        println(
+          f"  Q4_K copy: products off by ${worst * 100}%.1f%% (RMS) of the Q6_K ones"
+        )
+        assert(worst < 0.1)
+      }
+    }
+
+    test("a Q8_0 hyper-connection in two launches") {
+      val (streams, width, lowRank) = (4, Hidden, 256)
+      val wide = streams * width
+      // six: two launches of four tokens and two
+      Seq((1, true, 0f), (3, true, 1f), (4, false, 0f), (6, true, 0f)).foreach {
+        (tokens, writes, offset) =>
+          def run(ops: Ops, fused: Boolean = true): Seq[Array[Float]] = {
+            val q8 = drift.runner.tensor.GgmlQuants.Q8_0
+            def weight(rows: Int, cols: Int, seed: Long) = ops.fromBytes(
+              q8,
+              Shape.of(rows, cols),
+              TestData.quantized(q8, rows, cols, seed)
+            )
+            val x = floats(ops, tokens, wide, 1)
+            val norm = ops.fromFloats(
+              Shape.of(wide),
+              TestData.gaussian(2, wide).map(v => 1f + 0.1f * v)
+            )
+            val (down, up) =
+              (weight(lowRank, wide, 3), weight(wide, lowRank, 4))
+            val inject = Option.when(writes)(
+              (
+                weight(streams, wide, 5),
+                ops.allocate(DType.F32, Shape.of(tokens, streams))
+              )
+            )
+            val normed = ops.allocate(DType.F32, Shape.of(tokens, wide))
+            val low = ops.allocate(DType.F32, Shape.of(tokens, lowRank))
+            val gates = ops.allocate(DType.F32, Shape.of(tokens, wide))
+            val out = ops.allocate(DType.F32, Shape.of(tokens, width))
+            if (fused)
+              ops.hyperConnection(
+                x,
+                norm,
+                1e-6f,
+                offset,
+                streams,
+                down,
+                up,
+                inject,
+                normed,
+                low,
+                gates,
+                out
+              )
+            else {
+              // the launches it replaces
+              ops.groupRmsNorm(x, norm, streams, 1e-6f, offset, normed)
+              ops.linear(normed, down, low)
+              ops.scaledActivation(Activation.Silu, 1f / streams, low, low)
+              ops.linear(low, up, gates)
+              ops.streamsMix(gates, normed, streams, out)
+              inject.foreach((w, o) => ops.linear(normed, w, o))
+            }
+            Seq(normed, out).map(ops.toFloats) ++
+              inject.map(i => ops.toFloats(i._2))
+          }
+          val cpu = new CpuOps
+          val expected =
+            try run(cpu)
+            finally cpu.close()
+          withHip { hip =>
+            val actual = run(hip)
+            val unfused = run(hip, fused = false)
+            def worst(e: Array[Float], a: Array[Float]) =
+              e.indices.map(i => math.abs(e(i) - a(i))).max / e
+                .map(math.abs)
+                .max
+            Seq("normed", "out", "writes")
+              .zip(expected.zip(actual).zip(unfused))
+              .foreach { case (name, ((e, a), u)) =>
+                val (fromCpu, fromLaunches) = (worst(e, a), worst(u, a))
+                println(
+                  f"  $tokens tokens, $name: worst error ${fromCpu * 100}%.3f%% of the largest value (the launches it replaces: ${worst(e, u) * 100}%.3f%%), ${fromLaunches * 100}%.4f%% from those launches"
+                )
+                assert(fromLaunches < 1e-3)
+              }
+          }
+      }
+    }
+
     test("the residual stream's update and norm") {
       val cpu = new CpuOps
       try
@@ -580,13 +835,21 @@ object FusedOpsTests extends TestSuite {
         }
       }
     }
-    test("a prompt's ROCmFP4 experts on the matrix units") {
-      // x rounds to F16 (2⁻¹¹ of itself), the weights decode exactly, the sums
-      // are F32: each product within 2⁻¹¹ of Σ |w x|, and float noise
+    test("a prompt's experts on the matrix units") {
+      // x rounds to F16 (2⁻¹¹ of itself), ROCmFP4 weights decode exactly and
+      // the others round to F16 too, the sums are F32: each product within
+      // 2⁻¹¹ (or twice that) of Σ |w x|, and float noise
       val cpu = new CpuOps
       try
         withHip { hip =>
-          Seq(RocmFp4.Fast, RocmFp4.Dual).foreach { dtype =>
+          Seq(
+            RocmFp4.Fast,
+            RocmFp4.Dual,
+            drift.runner.tensor.KQuants.Q4_K,
+            drift.runner.tensor.KQuants.Q5_K,
+            drift.runner.tensor.KQuants.Q6_K,
+            drift.runner.tensor.GgmlQuants.Q8_0
+          ).foreach { dtype =>
             val (experts, n, k, tokens, used) = (6, 48, 2048, 20, 4)
             val slots = tokens * used
             val ids = Array.tabulate(slots)(s => (s * 5 + s / used) % experts)
@@ -642,7 +905,8 @@ object FusedOpsTests extends TestSuite {
               )
               assert(worst <= 1.0)
             }
-            val bound = 2.0 / 2048
+            val exact = dtype == RocmFp4.Fast || dtype == RocmFp4.Dual
+            val bound = (if (exact) 2.0 else 4.0) / 2048
             val gate = products(cpu, gateBytes, x, tokens, absolute = false)
             val up = products(cpu, upBytes, x, tokens, absolute = false)
             val gateSums = products(cpu, gateBytes, x, tokens, absolute = true)

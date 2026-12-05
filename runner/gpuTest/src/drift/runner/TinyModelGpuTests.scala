@@ -69,10 +69,13 @@ object TinyModelGpuTests extends TestSuite {
         assert(features < 1e-2, deepstack < 1e-2, hidden < 1e-2, edit < 1e-2)
       } finally ops.close()
     }
-    test("Qwen 3.8 Flash Next (its dense positions)") {
-      val dense = TinyModelCase.Qwen4ExpDensePositions
-      MatVecInputs.values.foreach(check(TinyModelCase.Qwen4Exp, 4, _, dense))
-      check(TinyModelCase.Qwen4Exp, 20, MatVecInputs.Float, dense)
+    test("Qwen 3.8 Flash Next and Qwen 4 (sparse from position 11)") {
+      MatVecInputs.values.foreach(check(TinyModelCase.Qwen4Exp, 4, _))
+      check(TinyModelCase.Qwen4Exp, 20, MatVecInputs.Float)
+    }
+    test("Qwen 4's GGUF: two files, merged projections, MTP inside") {
+      MatVecInputs.values.foreach(check(TinyModelCase.Qwen4ExpGguf, 4, _))
+      check(TinyModelCase.Qwen4ExpGguf, 20, MatVecInputs.Float)
     }
     test("Qwen 3 as a text encoder, whole and padded") {
       val ops = new HipOps(Gpu.hip, MatVecInputs.Float)
@@ -342,6 +345,26 @@ object TinyModelGpuTests extends TestSuite {
         assert(error < 1e-2) // F16 products, as the released recipe
       } finally ops.close()
     }
+    test("MiniMax-H3-Image's transformer") {
+      val ops = new HipOps(Gpu.hip, MatVecInputs.Float)
+      ops.wideProducts = true
+      try {
+        val error = TinyMiniMaxH3ImageCase.velocityError(ops)
+        println(f"  worst velocity error ${error * 100}%.4f%% of the largest")
+        assert(error < 2e-2) // BF16 products
+      } finally ops.close()
+    }
+    test("MiniMax-H3-Image's VAE") {
+      val ops = new HipOps(Gpu.hip, MatVecInputs.Float)
+      try {
+        val decoded = TinyMiniMaxH3ImageCase.decodedError(ops)
+        val Seq(mean, drawn) = TinyMiniMaxH3ImageCase.encodedErrors(ops)
+        println(
+          f"  worst pixel error $decoded%.5f; latents ${mean * 100}%.4f%%, ${drawn * 100}%.4f%%"
+        )
+        assert(decoded < 1e-2, mean < 1e-2, drawn < 1e-2) // F16 products
+      } finally ops.close()
+    }
     test("UMT5's encoder") {
       val ops = new HipOps(Gpu.hip, MatVecInputs.Float)
       try {
@@ -586,9 +609,13 @@ object TinyModelGpuTests extends TestSuite {
           }
       finally ops.close()
     }
-    test("the MTP heads of Qwen 3.5 (dense and MoE) and Qwen 3.8 Flash Next") {
-      Seq(TinyModelCase.Qwen35, TinyModelCase.Qwen35Moe, TinyModelCase.Qwen4Exp)
-        .foreach(draftsLike)
+    test("the MTP heads of Qwen 3.5 (dense and MoE), 3.8 Flash Next and 4") {
+      Seq(
+        TinyModelCase.Qwen35,
+        TinyModelCase.Qwen35Moe,
+        TinyModelCase.Qwen4Exp,
+        TinyModelCase.Qwen4ExpGguf
+      ).foreach(draftsLike)
     }
   }
 

@@ -68,7 +68,7 @@ final class ModelScopeDownloads(
     }
 
   /** A model's file into the tree, or, for a safetensors index, the index and
-    * every shard it lists, one after the other.
+    * every shard it lists, one after the other, or every file of a split GGUF.
     */
   def download(
       source: ModelScope,
@@ -85,6 +85,30 @@ final class ModelScopeDownloads(
             DownloadOutcome.Failed(
               s"'${source.filename}' is not in ${source.repo} on ModelScope"
             )
+          case Some(_) if SplitGguf.isSplit(source.filename) =>
+            val listed = SplitGguf
+              .parts(source.filename)
+              .getOrElse(Nil)
+              .map(path => files.find(_.path == path).toRight(path))
+            listed.collectFirst { case Left(missing) => missing } match {
+              case Some(missing) =>
+                DownloadOutcome.Failed(
+                  s"'$missing', a part of '${source.filename}', is not in ${source.repo} on ModelScope"
+                )
+              case None =>
+                val parts = listed.collect { case Right(file) => file }
+                val total = parts.flatMap(_.size).sum
+                onProgress(0L, Some(total))
+                fetchShards(
+                  source.repo,
+                  parts,
+                  0L,
+                  total,
+                  target,
+                  isCancelled,
+                  onProgress
+                )
+            }
           case Some(file) if !ShardedSafetensors.isIndex(source.filename) =>
             downloadTo(source, target, file.sha256, isCancelled, onProgress)
           case Some(index) =>

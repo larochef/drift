@@ -147,7 +147,9 @@ private[ops] trait HipLinear extends HipBase {
       val merged =
         if (inputs == MatVecInputs.Float)
           products
-            .filter((weight, _, _) => integerX(weight.dtype))
+            .filter((weight, _, _) =>
+              integerX(weight.dtype) && !q6Int8(weight.dtype, k)
+            )
             .groupBy(_._1.dtype)
             .values
             .filter(_.size > 1)
@@ -163,7 +165,52 @@ private[ops] trait HipLinear extends HipBase {
           s"${weight.dtype} rows of $k: the dense kernels take whole blocks of 32"
         )
         val common = Seq(I32(n.toInt), I32(k.toInt), I32(m.toInt))
-        if (rocmFp4Int8(weight.dtype, k) && n > SplitMaximumRows) {
+        if (q6Int8(weight.dtype, k) && n > SplitMaximumRows) {
+          val (xq, xd, xs) = quantized
+          launch(
+            kernel(matvecKernels, "matvec_int8_dense_q6_k"),
+            (n + 15) / 16, // two rows a wave
+            256,
+            (Seq(
+              Pointer(pointer(weight)),
+              Pointer(xq),
+              Pointer(xd),
+              Pointer(xs),
+              Pointer(pointer(out))
+            ) ++ common)*
+          )
+        } else if (q8Int8(weight.dtype, k)) {
+          val (xq, xd, _) = quantized
+          val blocks = k / DirectBlockElements
+          val arguments = Seq(
+            Pointer(pointer(weight)),
+            Pointer(xq),
+            Pointer(xd),
+            Pointer(pointer(out))
+          ) ++ common
+          if (n <= SplitMaximumRows && blocks >= 16) {
+            // few long rows: several waves share each
+            val split = if (blocks >= 64) 8 else if (blocks >= 32) 4 else 2
+            val rowsPerGroup = 8 / split
+            launch(
+              kernel(matvecKernels, s"matvec_int8_split${split}_q8_0"),
+              (n + rowsPerGroup - 1) / rowsPerGroup,
+              256,
+              arguments*
+            )
+          } else {
+            val group =
+              if (blocks < 8 && 8 % blocks == 0 && n % (8 / blocks) == 0)
+                8 / blocks
+              else 1L
+            launch(
+              kernel(matvecKernels, s"matvec_int8_group${group}_q8_0"),
+              (n + 8 * group - 1) / (8 * group), // a row (of the group) a wave
+              256,
+              arguments*
+            )
+          }
+        } else if (rocmFp4Int8(weight.dtype, k) && n > SplitMaximumRows) {
           val (xq, xd, _) = quantized
           // rows of fewer than eight blocks of 256 are walked several at once
           val blocks = k / DirectBlockElements
@@ -295,7 +342,20 @@ private[ops] trait HipLinear extends HipBase {
         4,
         Seq(Pointer(MemorySegment.NULL), Pointer(MemorySegment.NULL), I32(0))
       )
-    if (rocmFp4Int8(dtype, k)) {
+    if (q8Int8(dtype, k)) {
+      val (xq, xd, _) = quantized
+      launch(
+        kernel(matvecKernels, "matvec_int8_multi_q8_0"),
+        (products.map(_._3).sum + 7) / 8, // a row a wave
+        256,
+        (matrices.flatten ++ Seq(
+          Pointer(xq),
+          Pointer(xd),
+          I32(k.toInt),
+          I32(m.toInt)
+        ))*
+      )
+    } else if (rocmFp4Int8(dtype, k)) {
       val (xq, xd, _) = quantized
       launch(
         kernel(matvecKernels, s"matvec_int8_multi_${dtype.name.toLowerCase}"),
@@ -346,6 +406,74 @@ private[ops] trait HipLinear extends HipBase {
       )
   }
 
+  /** Q8_0 rows of whole 256s, many of them: the product's epilogue adds it to
+    * the streams (`matvec_int8_r*_streams_q8_0`), no launch of its own.
+    */
+  override def linearIntoStreams(
+      x: Tensor,
+      weight: Tensor,
+      out: Tensor,
+      into: StreamsWrite
+  ): Unit = {
+    val (m, n, k) = Ops.checkLinear(x, weight, out)
+    val (tokens, streams, width) =
+      Ops.checkStreams("linearIntoStreams", Seq(into.residual), out)
+    if (
+      !q8Int8(weight.dtype, k) || n <= SplitMaximumRows || m > MaxMatVecRows ||
+      k / DirectBlockElements < 8 || into.writes.shape.elementCount != m * streams
+    ) super.linearIntoStreams(x, weight, out, into)
+    else {
+      val (xq, xd, _) =
+        quantizedInput(x, m, k).getOrElse(quantize(x, m.toInt, k.toInt))
+      launch(
+        kernel(matvecKernels, "matvec_int8_streams_q8_0"),
+        (n + 7) / 8, // a row a wave
+        256,
+        Pointer(pointer(weight)),
+        Pointer(xq),
+        Pointer(xd),
+        Pointer(pointer(out)),
+        I32(n.toInt),
+        I32(k.toInt),
+        I32(m.toInt),
+        Pointer(pointer(into.residual)),
+        Pointer(pointer(into.writes)),
+        I32(streams)
+      )
+    }
+  }
+
+  /** Q6_K becomes Q4_K (`matvec.hip`'s `requantize_q6_k_q4_k`): 144 bytes per
+    * 256 values instead of 210, through the direct kernels.
+    */
+  override def draftWeight(weight: Tensor): Tensor =
+    if (weight.dtype != KQuants.Q6_K || weight.shape.last % 256 != 0) weight
+    else {
+      val copy = allocate(KQuants.Q4_K, weight.shape)
+      val blocks = weight.shape.elementCount / 256
+      launch(
+        kernel(matvecKernels, "requantize_q6_k_q4_k"),
+        (blocks + 255) / 256,
+        256,
+        Pointer(pointer(weight)),
+        Pointer(pointer(copy)),
+        I64(blocks)
+      )
+      copy
+    }
+
+  /** Q8_0 rows of whole 256s: read in place against int8 x (`matvec.hip`'s
+    * `q8_0_int8_rows`), any number of vectors costing little more than one.
+    */
+  protected def q8Int8(dtype: DType, k: Long): Boolean =
+    dtype == GgmlQuants.Q8_0 && k % DirectBlockElements == 0
+
+  /** Q6_K rows of whole 256s: read in place against int8 x (`matvec.hip`'s
+    * `int8_dense_rows`), the same routine for any number of vectors.
+    */
+  protected def q6Int8(dtype: DType, k: Long): Boolean =
+    dtype == KQuants.Q6_K && k % DirectBlockElements == 0
+
   /** Rows a wave of `matvec.hip`'s int8 products takes (INT8_ROWS). */
   protected val Int8Rows = 2
 
@@ -363,7 +491,7 @@ private[ops] trait HipLinear extends HipBase {
     if (dtype.byteSize(columns) <= 1536) "_narrow" else ""
 
   /** `x` quantized per 32 values into scratch memory: codes, scales, sums. */
-  private def quantize(
+  protected def quantize(
       x: Tensor,
       m: Int,
       k: Int

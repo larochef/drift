@@ -112,11 +112,50 @@ private[ops] trait HipBase extends Ops {
 
   def name: String = "hip"
 
-  /** Staging for `writeInts`, kept: an arena per write would cost more. A
-    * longer write goes through it in several copies.
+  /** Host memory pinned for the GPU, kept: a copy to or from pageable memory
+    * goes through HIP's own staging and waits, a decode step's every write and
+    * readback paying a tenth of a millisecond for it.
     */
-  protected val intStaging =
-    Arena.ofShared().allocate(4L * HipBase.StagedInts, 64)
+  final protected class Pinned(val bytes: Long) {
+    val host: MemorySegment = hip.allocatePinned(bytes)
+    def close(): Unit = hip.freePinned(host)
+  }
+
+  /** Staging for small readbacks (an argmax, candidates). */
+  protected val intStaging: MemorySegment = {
+    val pinned = new Pinned(4L * HipBase.StagedInts)
+    pinnedBuffers += pinned
+    pinned.host
+  }
+
+  /** What `writeInts` copies from: the next write takes the bytes after the
+    * last, so a copy queued and not yet run keeps its source; at the end, the
+    * queue is waited for and the writes start over.
+    */
+  protected val writeRing: MemorySegment = {
+    val pinned = new Pinned(4L * HipBase.StagedInts)
+    pinnedBuffers += pinned
+    pinned.host
+  }
+  protected var writeRingUsed = 0L
+
+  /** After a wait for the whole queue: every queued write has run. */
+  protected def queueDrained(): Unit = writeRingUsed = 0
+
+  /** Staging for readbacks of any size, grown as they need. */
+  private var readStaging = Option.empty[Pinned]
+  protected def readBuffer(bytes: Long): MemorySegment = {
+    val buffer = readStaging.filter(_.bytes >= bytes).getOrElse {
+      readStaging.foreach(_.close())
+      val grown = new Pinned(math.max(bytes, 1L << 20))
+      readStaging = Some(grown)
+      grown
+    }
+    buffer.host.asSlice(0, math.max(bytes, 1))
+  }
+
+  private lazy val pinnedBuffers =
+    scala.collection.mutable.ArrayBuffer.empty[Pinned]
 
   protected lazy val argmaxIndex = allocate(DType.I32, Shape.of(1))
 
@@ -186,6 +225,16 @@ private[ops] trait HipBase extends Ops {
         )
       )
     }
+  }
+
+  /** `body`, which writes none of the values last written quantized: they stay
+    * readable so after it (a router between the products that share x).
+    */
+  protected def keepingQuantized[A](body: => A): A = {
+    val current = quantizedValues.filter(_.written == deviceWrites)
+    val result = body
+    current.foreach(q => quantizedValues = Some(q.copy(written = deviceWrites)))
+    result
   }
 
   /** After the launch that wrote `target`. */
@@ -367,6 +416,9 @@ private[ops] trait HipBase extends Ops {
   }
 
   def close(): Unit = {
+    pinnedBuffers.foreach(_.close())
+    readStaging.foreach(_.close())
+    readStaging = None
     allocations.values.foreach(hip.free)
     allocations.clear()
     while (spare.nonEmpty) freeOldestSpare()

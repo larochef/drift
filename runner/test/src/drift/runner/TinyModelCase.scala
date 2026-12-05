@@ -6,9 +6,18 @@ import drift.runner.tensor.{DType, Shape}
 
 /** A golden tiny model (`fixtures/tiny_models.py`) on a backend: its 20 tokens
   * at once, or `prefill` of them then the rest one at a time, giving every
-  * position's logits.
+  * position's logits. `file` is the weights in the folder: transformers' (and
+  * an MTP sidecar beside, when there is one) or a GGUF, which carries its MTP
+  * layer itself.
   */
-final class TinyModelCase(folder: String) {
+final class TinyModelCase(folder: String, file: String = "model.safetensors") {
+
+  private def open(ops: Ops) =
+    Models.open(
+      ops,
+      Fixtures.path(s"tiny/$folder/$file"),
+      if (file.endsWith(".gguf")) None else TinyModelCase.draftModel(folder)
+    )
 
   lazy val (ids: Array[Int], expected: Array[Float]) =
     Fixtures.withSafetensors(s"tiny/$folder/expected.safetensors") { golden =>
@@ -16,12 +25,7 @@ final class TinyModelCase(folder: String) {
     }
 
   def run(ops: Ops, prefill: Int): Array[Float] = {
-    val model =
-      Models.open(
-        ops,
-        Fixtures.path(s"tiny/$folder/model.safetensors"),
-        TinyModelCase.draftModel(folder)
-      )
+    val model = open(ops)
     val sequence = model.newSequence(64, 16)
     try {
       sequence.reserve(ids.length)
@@ -50,12 +54,7 @@ final class TinyModelCase(folder: String) {
     * backend must give none, or drafting would change greedy output.
     */
   def verifyGap(ops: Ops, prefill: Int, count: Int): Double = {
-    val model =
-      Models.open(
-        ops,
-        Fixtures.path(s"tiny/$folder/model.safetensors"),
-        TinyModelCase.draftModel(folder)
-      )
+    val model = open(ops)
     val tokens = ids.slice(prefill, prefill + count)
     def prefilled() = {
       val sequence = model.newSequence(64, 16)
@@ -85,13 +84,7 @@ final class TinyModelCase(folder: String) {
     * drafted in two calls: entries 0–8, then 9–18 through the cache.
     */
   def drafts(ops: Ops): (Array[Float], Array[Float]) = {
-    val model = Models
-      .open(
-        ops,
-        Fixtures.path(s"tiny/$folder/model.safetensors"),
-        TinyModelCase.draftModel(folder)
-      )
-      .asInstanceOf[Drafting]
+    val model = open(ops).asInstanceOf[Drafting]
     val sequence = model.newSequence(64, 16)
     val hidden = ops.allocate(DType.F32, Shape.of(ids.length, model.hiddenSize))
     try {
@@ -241,8 +234,13 @@ object TinyModelCase {
   val Qwen35Moe = new TinyModelCase("qwen35moe")
 
   /** Its sparse attention keeps 2 blocks of 4: positions up to 10 see every
-    * token, and the runner's dense attention is exact there.
+    * token, the later ones the blocks their indexer chose.
     */
   val Qwen4Exp = new TinyModelCase("qwen4exp")
-  val Qwen4ExpDensePositions = 11
+
+  /** The same model as llama.cpp writes Qwen 4: a GGUF in two files (the n-gram
+    * table alone in the second), the projections that read one input merged,
+    * the MTP layer inside with its indexer.
+    */
+  val Qwen4ExpGguf = new TinyModelCase("qwen4exp", "model-00001-of-00002.gguf")
 }

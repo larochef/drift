@@ -86,6 +86,9 @@ final class HipRuntime(val rocmRoot: Path) {
     bind("hipMemcpy", ADDRESS, ADDRESS, JAVA_LONG, JAVA_INT)
   private val hipMemcpyAsync =
     bind("hipMemcpyAsync", ADDRESS, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS)
+  private val hipHostMalloc =
+    bind("hipHostMalloc", ADDRESS, JAVA_LONG, JAVA_INT)
+  private val hipHostFree = bind("hipHostFree", ADDRESS)
   private val hipHostRegister =
     bind("hipHostRegister", ADDRESS, JAVA_LONG, JAVA_INT)
   private val hipHostUnregister = bind("hipHostUnregister", ADDRESS)
@@ -94,6 +97,7 @@ final class HipRuntime(val rocmRoot: Path) {
   private val hipStreamCreate = bind("hipStreamCreate", ADDRESS)
   private val hipStreamDestroy = bind("hipStreamDestroy", ADDRESS)
   private val hipStreamSynchronize = bind("hipStreamSynchronize", ADDRESS)
+  private val hipStreamQuery = bind("hipStreamQuery", ADDRESS)
   private val hipEventCreate = bind("hipEventCreate", ADDRESS)
   private val hipEventDestroy = bind("hipEventDestroy", ADDRESS)
   private val hipEventRecord = bind("hipEventRecord", ADDRESS, ADDRESS)
@@ -193,12 +197,55 @@ final class HipRuntime(val rocmRoot: Path) {
   def free(pointer: MemorySegment): Unit =
     check("hipFree", (hipFree.invokeExact(pointer): Int))
 
+  /** Host memory pinned for the GPU, pages of its own (memory registered where
+    * Java allocated it let HIP take neighbouring pageable memory for pinned,
+    * which the GPU then faulted on).
+    */
+  def allocatePinned(bytes: Long): MemorySegment =
+    pointerOut("hipHostMalloc")(slot =>
+      (hipHostMalloc.invokeExact(slot, bytes, 0): Int)
+    ).reinterpret(bytes)
+
+  def freePinned(pointer: MemorySegment): Unit =
+    check("hipHostFree", (hipHostFree.invokeExact(pointer): Int))
+
   /** A blocking copy; HIP works out the direction from the two addresses. */
-  def copy(target: MemorySegment, source: MemorySegment, bytes: Long): Unit =
+  def copy(target: MemorySegment, source: MemorySegment, bytes: Long): Unit = {
+    awaitQueue()
     check(
       "hipMemcpy",
       (hipMemcpy.invokeExact(target, source, bytes, MemcpyDefault): Int)
     )
+  }
+
+  /** A blocking copy between device memory and host memory from
+    * `allocatePinned`: queued, then waited for as `copy` waits, without
+    * hipMemcpy's own sleep. Pageable host memory must go through `copy`: the
+    * GPU cannot read its pages itself.
+    */
+  def copyPinned(
+      target: MemorySegment,
+      source: MemorySegment,
+      bytes: Long
+  ): Unit = {
+    awaitQueue()
+    copyAsync(target, source, bytes)
+    awaitQueue()
+    synchronize(MemorySegment.NULL)
+  }
+
+  /** Polls the default stream until it is idle, for at most `SpinNanos`. A
+    * blocking wait sleeps until the GPU is done and wakes about a millisecond
+    * late, which a decode step's readbacks (each draft's token, the verified
+    * logits) pay every time; a long wait (an image's step) still sleeps.
+    */
+  private def awaitQueue(): Unit = {
+    val deadline = System.nanoTime() + HipRuntime.SpinNanos
+    while (
+      (hipStreamQuery.invokeExact(MemorySegment.NULL): Int) ==
+        HipRuntime.ErrorNotReady && System.nanoTime() < deadline
+    ) Thread.onSpinWait()
+  }
 
   /** A copy queued on the default stream, after the kernels before it. */
   def copyAsync(
@@ -372,6 +419,12 @@ object HipRuntime {
     * core between polls, or asleep until the GPU is done.
     */
   val ScheduleSpin = 1
+
+  /** `hipErrorNotReady`: what `hipStreamQuery` answers while work is queued. */
+  val ErrorNotReady = 600
+
+  /** How long a blocking copy polls the queue before it sleeps. */
+  val SpinNanos: Long = 100_000_000L
   val ScheduleYield = 2
   val ScheduleBlockingSync = 4
 

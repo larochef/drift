@@ -1,0 +1,544 @@
+{
+ "variables": {
+  "eos_token": "<|im_end|>",
+  "pad_token": "<|endoftext|>",
+  "audio_bos_token": "<|audio_start|>",
+  "audio_eos_token": "<|audio_end|>",
+  "audio_token": "<|audio_pad|>",
+  "image_token": "<|image_pad|>",
+  "video_token": "<|video_pad|>",
+  "vision_bos_token": "<|vision_start|>",
+  "vision_eos_token": "<|vision_end|>"
+ },
+ "date": "2026-12-04",
+ "renders": [
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "one user message",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "system and turns",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think></think>Blue.<|im_end|>\n<|im_start|>user\nAnother, in French: é, ü, 日本?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Adding two and two.</think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "reasoning in history",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>4<|im_end|>\n<|im_start|>user\n3+3?<|im_end|>\n<|im_start|>assistant\n<think>Adding three and three.</think>6<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "tools",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools when needed.<|im_end|>\n<|im_start|>user\nWeather in Lyon?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nLyon\n</parameter>\n<parameter=unit>\nc\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temperature\": 18}\n<|im_end|>\n<|im_start|>assistant\n<think></think>18 °C in Lyon.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "content parts",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nDescribe this:<|vision_start|><|image_pad|><|vision_end|>Briefly.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "xhigh"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "high"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "off"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "error": "Conflicting thinking settings: enable_thinking=false with reasoning_effort=high."
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "reasoning_effort": "medium"
+   },
+   "error": "Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."
+  },
+  {
+   "conversation": "whitespace and markup",
+   "flags": {
+    "add_generation_prompt": true,
+    "preserve_thinking": false
+   },
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n  spaced  \n\nlines\t\n```\ncode {% raw %}\n```\n<think>not a tag</think><|im_end|>\n<|im_start|>assistant\n<think>"
+  }
+ ]
+}

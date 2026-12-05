@@ -23,9 +23,11 @@ import scala.util.control.NonFatal
   *
   * So on a build that honours `false` (`SdCppBuilds.keepsReferenceSize`) drift
   * does the second resize itself, as sd-cpp's `resize_before_vae` would, and
-  * asks for neither; on an older one, whose sd-server stretches whatever it is
-  * told, each reference is letterboxed to the output's shape with neutral grey
-  * so the stretch is an even scale.
+  * asks for neither — except for a model that sizes its references itself
+  * (MiniMax-H3-Image brings each one's short edge within 1024 and 2048, in
+  * sd-cpp as in drift's runner), which gets them as they are; on an older one,
+  * whose sd-server stretches whatever it is told, each reference is letterboxed
+  * to the output's shape with neutral grey so the stretch is an even scale.
   */
 private[backend] object ReferenceImages {
 
@@ -35,6 +37,9 @@ private[backend] object ReferenceImages {
       runtime: Runtime
   ): ImageGenerationParameters =
     if (parameters.refImages.isEmpty) parameters
+    else if (
+      SdCppBuilds.keepsReferenceSize(runtime) && SelfSized(architecture.id)
+    ) parameters.copy(autoResizeRefImage = Some(false))
     else if (SdCppBuilds.keepsReferenceSize(runtime))
       parameters.copy(
         refImages = parameters.refImages.map(
@@ -58,6 +63,9 @@ private[backend] object ReferenceImages {
           )
         )
       )
+
+  /** The architectures that size their references themselves. */
+  private val SelfSized = Set("minimax-h3-image")
 
   /** The architectures whose references keep the output's area. */
   private val OutputSized = Set("qwen-image-2.1", "hidream-o1")

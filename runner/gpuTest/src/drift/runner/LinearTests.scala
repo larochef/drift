@@ -42,7 +42,13 @@ object LinearTests extends TestSuite {
       (8, 16, 2560),
       (9, 24, 512),
       (40, 72, 2560),
-      (1, 1030, 1024) // past the split kernel's rows: the direct kernels
+      (1, 1030, 1024), // past the split kernel's rows: the direct kernels
+      // Q8_0's int8 kernels: rows of one 256 walked eight at once, and long
+      // rows shared by two, four and eight waves
+      (2, 64, 256),
+      (1, 5, 8192),
+      (3, 260, 8192),
+      (1, 30, 16384)
     )
       .filter((_, _, k) =>
         k % dtype.blockElements == 0 && dtype.byteSize(k) % 4 == 0
@@ -147,7 +153,9 @@ object LinearTests extends TestSuite {
           )
         } else if (
           integer && inputs == MatVecInputs.Int8 ||
-          rocmFp4Int8(dtype, k) && n > hip.SplitMaximumRows
+          rocmFp4Int8(dtype, k) && n > hip.SplitMaximumRows ||
+          dtype == GgmlQuants.Q8_0 && k % 256 == 0 ||
+          dtype == KQuants.Q6_K && k % 256 == 0 && n > hip.SplitMaximumRows
         )
           within("int8 x", quantizationBound(decoded, x, m, n, k))
         else {
@@ -332,7 +340,14 @@ object LinearTests extends TestSuite {
               )
             ops.toFloats(out)
           }
-          Seq(false, true).foreach { gated =>
+          // K-quants and Q8_0 of whole 256s meet int8 x one slot at a time
+          // (`HipOps`)
+          val int8 =
+            Set(KQuants.Q4_K, KQuants.Q5_K, KQuants.Q6_K, GgmlQuants.Q8_0)(
+              dtype
+            ) &&
+              k % 256 == 0 && slots < hip.GroupedExpertsMinimumSlots
+          if (!int8) Seq(false, true).foreach { gated =>
             val expected = run(cpu, gated)
             val scale = expected.map(math.abs).max.toDouble
             val comparison =
@@ -347,6 +362,67 @@ object LinearTests extends TestSuite {
                 } $slots slots of [$n, $k], $xRows x: ${comparison.summary}"
             )
             assert(comparison.passed)
+          }
+          else {
+            // each slot's products within quantizationBound of its expert's
+            // rows over its x; the gated ones through silu(g) u
+            def bounds(bytes: Array[Byte]): Array[Double] = {
+              val decoded = dtype.decode(
+                java.lang.foreign.MemorySegment.ofArray(bytes),
+                experts * n * k
+              )
+              val divisor = slots / xRows
+              (0 until slots).toArray.flatMap { slot =>
+                val rows =
+                  decoded.slice(ids(slot) * n * k, (ids(slot) + 1) * n * k)
+                val xs = x.slice(slot / divisor * k, (slot / divisor + 1) * k)
+                quantizationBound(rows, xs, 1, n, k)
+              }
+            }
+            val (gateBounds, upBounds) = (bounds(gate), bounds(up))
+            val expected = run(cpu, gated = false)
+            val scale = expected.map(math.abs).max
+            def within(
+                label: String,
+                actual: Array[Float],
+                wanted: Array[Float],
+                limit: Array[Double]
+            ): Unit = {
+              val worst = actual.indices
+                .map(i =>
+                  math.abs(actual(i) - wanted(i)) / (limit(i) + 1e-5 * scale)
+                )
+                .max
+              println(
+                f"  $dtype experts$label $slots slots of [$n, $k], $xRows x (int8 x): worst error at ${worst * 100}%.1f%% of its bound"
+              )
+              assert(worst <= 1.0)
+            }
+            within("", run(hip, gated = false), expected, gateBounds)
+            // the up products alone, from the gated ones' CPU halves
+            val upExpected = {
+              val out = cpu.allocate(DType.F32, Shape.of(slots, n))
+              cpu.expertsLinear(
+                cpu.fromFloats(Shape.of(xRows, k), x),
+                cpu.fromBytes(dtype, Shape.of(experts, n, k), up),
+                cpu.fromInts(Shape.of(slots), ids),
+                out
+              )
+              cpu.toFloats(out)
+            }
+            def silu(v: Double) = v / (1 + math.exp(-v))
+            within(
+              " gated",
+              run(hip, gated = true),
+              expected.indices
+                .map(i => (silu(expected(i)) * upExpected(i)).toFloat)
+                .toArray,
+              expected.indices.map { i =>
+                1.1 * math.abs(upExpected(i)) * gateBounds(i) +
+                  (math
+                    .abs(silu(expected(i))) + 1.1 * gateBounds(i)) * upBounds(i)
+              }.toArray
+            )
           }
         }
     finally {
@@ -373,7 +449,10 @@ object LinearTests extends TestSuite {
       (RocmFp4.Fast, 36),
       (RocmFp4.Fast, 2),
       (RocmFp4.Dual, 12),
-      (RocmFp4.Dual, 30)
+      (RocmFp4.Dual, 30),
+      (GgmlQuants.Q8_0, 1100),
+      (GgmlQuants.Q8_0, 3),
+      (GgmlQuants.Q8_0, 64)
     )
     val weights = matrices.zipWithIndex.map { case ((dtype, n), index) =>
       TestData.quantized(dtype, n, k, seed = index)
@@ -395,7 +474,7 @@ object LinearTests extends TestSuite {
       run(cpu).zip(run(hip)).zip(matrices).zip(weights).foreach {
         case (((expected, actual), (dtype, n)), bytes) =>
           val scale = expected.map(math.abs).max.toDouble
-          if (rocmFp4Int8(dtype, k)) {
+          if (rocmFp4Int8(dtype, k) || dtype == GgmlQuants.Q8_0) {
             val decoded =
               dtype.decode(
                 java.lang.foreign.MemorySegment.ofArray(bytes),

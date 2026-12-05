@@ -225,10 +225,10 @@ object RecordedParameters {
   ): List[(String, String)] =
     tiling.filter(_.enabled).toList.flatMap { vae =>
       val size =
-        if (vae.relSizeX != 0.0 || vae.relSizeY != 0.0)
-          s"relative ${number(vae.relSizeX)} × ${number(vae.relSizeY)}"
-        else if (vae.tileSizeX != 0 || vae.tileSizeY != 0)
-          s"${vae.tileSizeX} × ${vae.tileSizeY} latent"
+        if (vae.relSizeW != 0.0 || vae.relSizeH != 0.0)
+          s"relative ${number(vae.relSizeW)} × ${number(vae.relSizeH)}"
+        else if (vae.tileSizeW != 0 || vae.tileSizeH != 0)
+          s"${vae.tileSizeW} × ${vae.tileSizeH} latent"
         else "server default"
       List(
         "VAE tiling" ->

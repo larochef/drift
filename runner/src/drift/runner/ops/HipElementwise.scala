@@ -21,7 +21,8 @@ private[ops] trait HipElementwise extends HipBase {
       Pointer(pointer(argmaxIndex)),
       I64(count)
     )
-    hip.copy(intStaging, pointer(argmaxIndex), 4)
+    hip.copyPinned(intStaging, pointer(argmaxIndex), 4)
+    queueDrained()
     java.lang.Float.intBitsToFloat(intStaging.get(JAVA_INT, 0))
   }
 

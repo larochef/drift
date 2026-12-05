@@ -219,7 +219,8 @@ private[ops] trait CpuAttention extends CpuBase {
       queryStart: Int,
       keyCount: Int,
       attention: Attention,
-      out: Tensor
+      out: Tensor,
+      selection: Option[KeySelection]
   ): Unit = {
     val (tokens, qHeads) = Ops.checkAttention(
       q,
@@ -228,8 +229,10 @@ private[ops] trait CpuAttention extends CpuBase {
       queryStart,
       keyCount,
       attention,
-      out
+      out,
+      selection
     )
+    val chosen = selection.map(s => (s, segment(s.bits), s.bits.shape.last))
     val (keys, values, table, target) = (
       segment(cache.keys),
       segment(cache.values),
@@ -254,6 +257,8 @@ private[ops] trait CpuAttention extends CpuBase {
       val visible = (0 until keyCount).filter { key =>
         (!attention.causal || key <= position) && attention.window.forall(w =>
           key > position - w
+        ) && chosen.forall((s, bits, words) =>
+          s.sees(i => bits.getAtIndex(JAVA_INT, t * words + i), position, key)
         )
       }
       val scores = visible.map { key =>
@@ -283,6 +288,68 @@ private[ops] trait CpuAttention extends CpuBase {
           (if (total > 0) sum / total else 0.0).toFloat
         )
       }
+    }
+  }
+
+  def groupMean(x: Tensor, out: Tensor): Unit = {
+    val (groups, rows, columns) = Ops.checkGroupMean(x, out)
+    val (source, target) = (reader(x), segment(out))
+    for {
+      g <- 0 until groups
+      c <- 0 until columns
+    } {
+      val sum = (0 until rows)
+        .map(r => source((g.toLong * rows + r) * columns + c))
+        .sum
+      target.setAtIndex(
+        JAVA_FLOAT,
+        g.toLong * columns + c,
+        (sum / rows).toFloat
+      )
+    }
+  }
+
+  def selectKeyBlocks(
+      queries: Tensor,
+      blockKeys: Tensor,
+      queryStart: Int,
+      blockSize: Int,
+      budget: Int,
+      scale: Float,
+      selected: Tensor
+  ): Unit = {
+    val (tokens, heads, dimension, words) = Ops.checkSelectKeyBlocks(
+      queries,
+      blockKeys,
+      queryStart,
+      blockSize,
+      budget,
+      selected
+    )
+    val (query, key, target) =
+      (reader(queries), reader(blockKeys), segment(selected))
+    (0 until tokens).foreach { t =>
+      val complete = (queryStart + t + 1) / blockSize
+      val scores = (0 until complete).map { b =>
+        (0 until heads).map { h =>
+          val dot = (0 until dimension)
+            .map(d =>
+              query((t.toLong * heads + h) * dimension + d) *
+                key(b.toLong * dimension + d)
+            )
+            .sum
+          math.max(dot, 0.0)
+        }.sum * scale
+      }
+      val kept =
+        if (complete <= budget) 0 until complete
+        else
+          scores.indices.sortBy(b => (-scores(b), b)).take(budget)
+      val bits = new Array[Int](words)
+      kept.foreach(b => bits(b / 32) |= 1 << (b % 32))
+      bits.indices.foreach(i =>
+        target.setAtIndex(JAVA_INT, t.toLong * words + i, bits(i))
+      )
     }
   }
 }

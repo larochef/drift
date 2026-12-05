@@ -41,8 +41,23 @@ private case class OpenAiRequest(
     stream_options: StreamOptions,
     max_tokens: Option[Int] = None,
     temperature: Option[Double] = None,
-    lora: Option[List[AdapterScale]] = None
+    lora: Option[List[AdapterScale]] = None,
+    chat_template_kwargs: Option[ReasoningArguments] = None
 )
+
+/** The chosen level of thinking, for a template that takes one. llama-server
+  * passes `enable_thinking` to every template, true unless told otherwise, and
+  * a template refuses it beside the level that turns thinking off: both are
+  * sent, agreeing.
+  */
+private case class ReasoningArguments(
+    reasoning_effort: String,
+    enable_thinking: Boolean
+)
+private object ReasoningArguments {
+  def of(level: String): ReasoningArguments =
+    ReasoningArguments(level, enable_thinking = level != "off")
+}
 private case class LoadedAdapter(id: Int, path: String)
 private case class Delta(
     content: Option[String] = None,
@@ -80,7 +95,8 @@ private case class Modalities(vision: Option[Boolean] = None)
 private case class Props(
     default_generation_settings: Option[GenerationSettings] = None,
     modalities: Option[Modalities] = None,
-    model_path: Option[String] = None
+    model_path: Option[String] = None,
+    chat_template: Option[String] = None
 )
 
 /** One question answered whole (`AssistantProxy.ask`): no stream, and the chat
@@ -148,7 +164,9 @@ final class AssistantProxy(
                 .flatMap(_.n_ctx)
                 .getOrElse(0),
               vision = props.modalities.flatMap(_.vision).getOrElse(false),
-              modelPath = props.model_path.getOrElse("")
+              modelPath = props.model_path.getOrElse(""),
+              reasoningEfforts =
+                props.chat_template.fold(Nil)(ReasoningEfforts.offered)
             )
           )
         }
@@ -192,7 +210,9 @@ final class AssistantProxy(
               stream_options = StreamOptions(include_usage = true),
               max_tokens = request.maxTokens,
               temperature = request.temperature,
-              lora = Option.when(adapters.nonEmpty)(adapters)
+              lora = Option.when(adapters.nonEmpty)(adapters),
+              chat_template_kwargs =
+                request.reasoningEffort.map(ReasoningArguments.of)
             )
           )
           val http = HttpRequest

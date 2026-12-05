@@ -236,6 +236,7 @@ object RunnerModelKinds {
     "krea2",
     "flux3-klein",
     "moss-image",
+    "minimax-h3-image",
     "flux2-klein",
     "flux2-dev",
     "qwen-image-2.1",

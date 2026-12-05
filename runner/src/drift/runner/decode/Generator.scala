@@ -232,12 +232,18 @@ final class Generator(
       stops: Set[Int],
       onText: String => Boolean
   ): Generated = {
-    val decoder = tokenizer.streamingDecoder(skipSpecial = true)
+    // A reply's special tokens other than its end are text the reader of the
+    // reply parses: a template's `<think>` or `<tool_call>`, special tokens
+    // since Qwen 4, as llama-server hands them on.
+    val decoder = tokenizer.streamingDecoder(stops)
     val started = System.nanoTime()
     val reused = resume(prompt)
     shift = prompt.shift
     val logits = prefill(prompt, reused)
     keepCheckpoint()
+    // the first token is the prompt's: its sampling waits for the prefill,
+    // which the GPU may still be running
+    val first = if (maxTokens > 0) sample(sampler, logits).head else 0
     val prefilled = System.nanoTime()
     val out = Vector.newBuilder[Int]
     var (produced, drafted, accepted) = (0, 0, 0)
@@ -251,7 +257,7 @@ final class Generator(
     }
 
     // `token` is handed on but not run yet
-    var token = if (maxTokens > 0) sample(sampler, logits).head else 0
+    var token = first
     var going = maxTokens > 0 && emit(token)
     while (going) {
       val budget = speculation.fold(0)(s =>
@@ -295,7 +301,7 @@ final class Generator(
     val ids = out.result()
     Generated(
       ids,
-      tokenizer.decode(ids, skipSpecial = true),
+      tokenizer.decode(ids.filterNot(stops), skipSpecial = false),
       prompt.ids.length,
       reused,
       (prefilled - started) / 1e9,

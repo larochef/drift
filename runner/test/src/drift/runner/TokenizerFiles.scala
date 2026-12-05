@@ -18,9 +18,17 @@ object TokenizerFiles {
     "Qwen/Qwen3-4B",
     "Qwen/Qwen3.6-35B-A3B",
     "Qwen/Qwen3.8-Flash-Next",
+    "Qwen/Qwen4-35B-A3B",
     "google/gemma-4-26b-a4b-it",
     "openai/gpt-oss-20b"
   )
+
+  /** Where a repository keeps its `tokenizer.json`, when not at its root: Qwen
+    * 4's root holds its own tokenizer's files, the compatible one a folder of
+    * its own.
+    */
+  private val JsonPaths: Map[String, String] =
+    Map("Qwen/Qwen4-35B-A3B" -> "tokenizer-compat/tokenizer.json")
 
   private val folder =
     Paths.get(
@@ -60,7 +68,8 @@ object TokenizerFiles {
           HttpRequest
             .newBuilder(
               URI.create(
-                s"https://huggingface.co/$repository/resolve/main/tokenizer.json"
+                s"https://huggingface.co/$repository/resolve/main/${JsonPaths
+                    .getOrElse(repository, "tokenizer.json")}"
               )
             )
             .build(),
@@ -83,6 +92,7 @@ object TokenizerFiles {
   val Ggufs: Seq[(String, String)] = Seq(
     "Qwen/Qwen3-4B" -> "Qwen3-4b-Z-Image-Turbo-AbliteratedV1.Q8_0.gguf",
     "Qwen/Qwen3.6-35B-A3B" -> "Huihui-Qwen3.6-35B-A3B-abliterated-ggml-model-Q4_K.gguf",
+    "Qwen/Qwen4-35B-A3B" -> "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
     "google/gemma-4-26b-a4b-it" -> "gemma-4-26B-A4B-it-abliterated.Q4_K_M.gguf",
     "openai/gpt-oss-20b" -> "Huihui-gpt-oss-20b-BF16-abliterated-v2.i1-Q4_K_M.gguf"
   )

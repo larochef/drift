@@ -18,7 +18,8 @@ object OpenAi {
   def request(
       body: ujson.Value,
       context: Int,
-      vision: Boolean
+      vision: Boolean,
+      defaults: SamplingDefaults = SamplingDefaults.LlamaCpp
   ): Either[String, ChatRequest] = {
     val messages = body.obj.get("messages").map(_.arr).getOrElse(Nil)
     def partKinds(message: ujson.Value): Set[String] =
@@ -60,7 +61,12 @@ object OpenAi {
         case Some(problem) => Left(problem)
         case None          =>
           val images = decoded.collect { case Right(image) => image }.toSeq
-          chatRequest(body, messages.map(content(_, isImage)).toSeq, images)
+          chatRequest(
+            body,
+            messages.map(content(_, isImage)).toSeq,
+            images,
+            defaults
+          )
       }
     }
   }
@@ -92,15 +98,16 @@ object OpenAi {
   private def chatRequest(
       body: ujson.Value,
       messages: Seq[ujson.Value],
-      images: Seq[(java.awt.image.BufferedImage, String)]
+      images: Seq[(java.awt.image.BufferedImage, String)],
+      defaults: SamplingDefaults
   ): Either[String, ChatRequest] = {
     def number(key: String) =
       body.obj.get(key).filter(_ != ujson.Null).map(_.num)
     val sampling = Sampling(
-      temperature = number("temperature").getOrElse(0.8).toFloat,
-      topK = number("top_k").getOrElse(40.0).toInt,
-      topP = number("top_p").getOrElse(0.95).toFloat,
-      minP = number("min_p").getOrElse(0.05).toFloat,
+      temperature = number("temperature").fold(defaults.temperature)(_.toFloat),
+      topK = number("top_k").fold(defaults.topK)(_.toInt),
+      topP = number("top_p").fold(defaults.topP)(_.toFloat),
+      minP = number("min_p").fold(defaults.minP)(_.toFloat),
       seed = number("seed").map(_.toLong).getOrElse(System.nanoTime())
     )
     val stops = body.obj.get("stop") match {

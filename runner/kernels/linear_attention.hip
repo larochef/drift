@@ -295,6 +295,26 @@ extern "C" __global__ void __launch_bounds__(256)
     out[t * hidden + c] = combined(expert_out, weights, shared, gate, residual, t, c, k, hidden);
 }
 
+// moe_combine into out and into the residual streams ([tokens][streams]
+// [hidden]) as streams_combine adds it: x += 2 sigmoid(logit / streams) out.
+extern "C" __global__ void __launch_bounds__(256)
+    moe_combine_streams(const float* expert_out, const float* weights, const float* shared, const float* x,
+                        const float* shared_router, float* out, int k, int hidden, float* streams_x,
+                        const float* logits, int streams) {
+  __shared__ float partial[256];
+  const long long t = blockIdx.x / SLICES;
+  const int slice = blockIdx.x % SLICES;
+  const float gate = shared ? shared_expert_gate(x + t * hidden, shared_router, hidden, partial) : 0.0f;
+  const int begin = (long long)hidden * slice / SLICES, end = (long long)hidden * (slice + 1) / SLICES;
+  for (int c = begin + threadIdx.x; c < end; c += blockDim.x) {
+    const float value = combined(expert_out, weights, shared, gate, nullptr, t, c, k, hidden);
+    out[t * hidden + c] = value;
+    for (int j = 0; j < streams; ++j)
+      streams_x[(t * streams + j) * hidden + c] +=
+          2.0f / (1.0f + expf(-logits[t * streams + j] / float(streams))) * value;
+  }
+}
+
 // The two halves of each row's last dimension: [R][2D] into [R][D] and [R][D].
 extern "C" __global__ void split_halves(const float* x, float* first, float* second, long long rows, int d) {
   const long long count = rows * d;

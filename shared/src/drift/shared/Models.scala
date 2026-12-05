@@ -75,6 +75,32 @@ object ShardedSafetensors {
     filename.toLowerCase.endsWith(".safetensors.index.json")
 }
 
+/** A GGUF split by llama.cpp's `gguf-split`: `<name>-00001-of-0000N.gguf` and
+  * its siblings. The model is named by its first file, which llama.cpp and the
+  * runner load with the others beside it; drift downloads and checks them all.
+  */
+object SplitGguf {
+  private val Name = """(.*)-(\d{5})-of-(\d{5})\.gguf""".r
+
+  /** Every file of the split, the first one first, from the first's path; None
+    * for any other file.
+    */
+  def parts(filename: String): Option[List[String]] = filename match {
+    case Name(stem, "00001", count) =>
+      Some((1 to count.toInt).map(n => f"$stem-$n%05d-of-$count.gguf").toList)
+    case _ => None
+  }
+
+  /** A split's second file or later: not a model by itself. */
+  def isLaterPart(filename: String): Boolean = filename match {
+    case Name(_, number, _) => number != "00001"
+    case _                  => false
+  }
+
+  /** A model named by its first file that has others. */
+  def isSplit(filename: String): Boolean = parts(filename).exists(_.size > 1)
+}
+
 /** Civitai downloads are addressed by `modelId` + `fileId`; `filename` is what
   * the file is called on disk. `fileId` is required and undefaulted on purpose
   * -- a Civitai source without one cannot be fetched, so that should not

@@ -51,6 +51,8 @@ final class HuggingFaceDownloads(
       case Left(reason) => DownloadOutcome.Failed(reason)
       case Right(detail) if ShardedSafetensors.isIndex(source.filename) =>
         downloadSharded(source, detail, isCancelled, onProgress)
+      case Right(detail) if SplitGguf.isSplit(source.filename) =>
+        downloadSplitGguf(source, detail, isCancelled, onProgress)
       case Right(detail) =>
         val sibling = detail.siblings.find(_.rfilename == source.filename)
         val commit = detail.sha
@@ -193,6 +195,51 @@ final class HuggingFaceDownloads(
               case other => other
             }
         }
+    }
+  }
+
+  /** A split GGUF: every file of it into the same snapshot, the first one
+    * (which names the model) first; progress runs over their total.
+    */
+  private def downloadSplitGguf(
+      source: HuggingFace,
+      detail: HuggingFaceModelDetail,
+      isCancelled: () => Boolean,
+      onProgress: (Long, Option[Long]) => Unit
+  ): DownloadOutcome = {
+    val listed = SplitGguf
+      .parts(source.filename)
+      .getOrElse(Nil)
+      .map(path => path -> detail.siblings.find(_.rfilename == path))
+    (listed.collectFirst { case (path, None) => path }, detail.sha) match {
+      case (Some(missing), _) =>
+        DownloadOutcome.Failed(
+          s"'$missing', a part of '${source.filename}', is not in ${source.repo}"
+        )
+      case (None, None) =>
+        DownloadOutcome.Failed(
+          s"HuggingFace named no commit for ${source.repo}"
+        )
+      case (None, Some(revision)) =>
+        val parts = listed.collect { case (path, Some(info)) => (path, info) }
+        val total = parts
+          .flatMap((_, info) => info.lfs.flatMap(_.size).orElse(info.size))
+          .sum
+        onProgress(0L, Some(total))
+        fetchShards(
+          source.repo,
+          parts,
+          revision,
+          0L,
+          total,
+          huggingFaceRoot
+            .resolve(ModelCache.repoDirectoryName(source.repo))
+            .resolve("snapshots")
+            .resolve(revision)
+            .resolve(source.filename),
+          isCancelled,
+          onProgress
+        )
     }
   }
 

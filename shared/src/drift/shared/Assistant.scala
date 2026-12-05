@@ -51,7 +51,12 @@ case class ChatMessage(
 case class ChatRequest(
     messages: List[ChatMessage],
     maxTokens: Option[Int] = None,
-    temperature: Option[Double] = None
+    temperature: Option[Double] = None,
+    /** How hard the model thinks, one of
+      * `AssistantProperties.reasoningEfforts`; none: the chat template's own
+      * default.
+      */
+    reasoningEffort: Option[String] = None
 )
 object ChatMessage {
   given Schema[ChatMessage] = Schema.derived
@@ -98,7 +103,12 @@ object ChatEvent {
 case class AssistantProperties(
     contextSize: Int,
     vision: Boolean,
-    modelPath: String
+    modelPath: String,
+    /** The levels of thinking the model's chat template takes as
+      * `reasoning_effort`, in its order (Qwen 4: xhigh, high, low, off); empty
+      * when it takes none.
+      */
+    reasoningEfforts: List[String]
 )
 object AssistantProperties {
   given JsonValueCodec[AssistantProperties] = JsonCodecMaker.make

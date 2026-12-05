@@ -29,8 +29,8 @@ object LoraFileStage {
   /** The same thing said in fewer letters, as the repository sites tend to:
     * `..._HIGH.safetensors`, `wan22_hn_rank64.gguf`, a `high/` folder. A word
     * on its own only — "shallow" is not a low-noise LoRA, "highres" is not a
-    * high-noise one. No look-behind: the browser's build has no ES2018
-    * regular expressions.
+    * high-noise one. No look-behind: the browser's build has no ES2018 regular
+    * expressions.
     */
   private val HighPattern = "(?i)(?:^|[^a-z0-9])(high|hn)(?![a-z0-9])".r
   private val LowPattern = "(?i)(?:^|[^a-z0-9])(low|ln)(?![a-z0-9])".r

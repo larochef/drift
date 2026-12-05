@@ -26,9 +26,9 @@ them. Downloading is always your explicit action.
   registers it as a model (its HuggingFace or Civitai origin is kept when it
   can be traced); **unassign** removes the registered model and leaves the
   file. An orphan LoRA folder can be **adopted** by an architecture.
-  A model split into shards (registered by its `model.safetensors.index.json`)
-  counts as downloaded only once every shard is there, and each shard shows
-  as used by it.
+  A model split into shards (registered by its `model.safetensors.index.json`,
+  or a GGUF split into files, registered by its first) counts as downloaded
+  only once every shard is there, and each shard shows as used by it.
 - **Configured** — every registered model, grouped by the architectures that
   can use it, dimmed with a download button when its file is absent.
 - **Not downloaded (n)** — the missing ones in one list, with per-model

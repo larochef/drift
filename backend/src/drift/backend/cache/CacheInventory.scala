@@ -279,13 +279,13 @@ final class CacheInventory(cache: ModelCache, storage: StorageService) {
     * as referenced.
     */
   private def referenceIndex(): Map[Path, List[String]] = {
-    // A split model's shards are its content as much as its index is.
+    // A split model's parts are its content as much as the file naming it.
     val fromModels = storage
       .list(Collections.models)
       .flatMap { model =>
         cache.resolve(model.source) match {
           case CacheEntry.Present(path, _) =>
-            (path :: SafetensorsIndex.completeShards(path).getOrElse(Nil))
+            (path :: ModelParts.complete(path).getOrElse(Nil)).distinct
               .map(file => realPath(file) -> model.id)
           case _ => Nil
         }

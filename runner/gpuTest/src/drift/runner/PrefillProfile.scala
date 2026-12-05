@@ -8,7 +8,7 @@ import drift.runner.ops.{HipOps, MatVecInputs}
 /** How fast a prompt runs: a prefill of `tokens` (512 when not given) in one
   * chunk, after a warm-up prefill of the same length.
   *
-  * `./mill runner.gpuTest.runMain drift.runner.PrefillProfile <model.gguf> [tokens]`
+  * `./mill runner.gpuTest.runMain drift.runner.PrefillProfile <model.gguf> [tokens] [chunk]`
   */
 object PrefillProfile {
   def main(arguments: Array[String]): Unit = {
@@ -20,14 +20,14 @@ object PrefillProfile {
       sequence.reset()
       sequence.reserve(tokens)
       val start = System.nanoTime()
-      ops.toFloats(
-        model.forward(
-          Array.tabulate(tokens)(i => 1000 + i * 7 % 5000),
-          0,
-          sequence,
-          allLogits = false
+      val ids = Array.tabulate(tokens)(i => 1000 + i * 7 % 5000)
+      // in chunks when asked (the server's are 512)
+      val chunk = arguments.lift(2).fold(tokens)(_.toInt)
+      ids.grouped(chunk).zipWithIndex.foreach { (part, index) =>
+        ops.toFloats(
+          model.forward(part, index * chunk, sequence, allLogits = false)
         )
-      )
+      }
       (System.nanoTime() - start) / 1e9
     }
     prefill() // warm-up

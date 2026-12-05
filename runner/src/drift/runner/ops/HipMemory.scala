@@ -90,8 +90,15 @@ private[ops] trait HipMemory extends HipBase {
     var written = 0
     while (written < values.length) {
       val count = math.min(HipBase.StagedInts, values.length - written)
-      MemorySegment.copy(values, written, intStaging, JAVA_INT, 0, count)
-      hip.copy(offset(target, 4L * written), intStaging, 4L * count)
+      if (writeRingUsed + count > HipBase.StagedInts) {
+        hip.synchronize()
+        writeRingUsed = 0
+      }
+      val source = writeRing.asSlice(4L * writeRingUsed, 4L * count)
+      MemorySegment.copy(values, written, source, JAVA_INT, 0, count)
+      hip.copyAsync(offset(target, 4L * written), source, 4L * count)
+      // the next write starts on a fresh 64-byte line
+      writeRingUsed += (count + 15) / 16 * 16
       written += count
     }
     deviceWrites += 1
@@ -116,12 +123,10 @@ private[ops] trait HipMemory extends HipBase {
 
   /** `read` of a tensor's bytes, staged in host memory. */
   private def download[A](tensor: Tensor)(read: MemorySegment => A): A = {
-    val arena = Arena.ofConfined()
-    try {
-      val staging = arena.allocate(math.max(tensor.byteSize, 1), 64)
-      hip.copy(staging, pointer(tensor), tensor.byteSize)
-      read(staging.asSlice(0, tensor.byteSize))
-    } finally arena.close()
+    val staging = readBuffer(tensor.byteSize)
+    hip.copyPinned(staging, pointer(tensor), tensor.byteSize)
+    queueDrained()
+    read(staging.asSlice(0, tensor.byteSize))
   }
 
   def convert(x: Tensor, out: Tensor): Unit = {

@@ -1555,6 +1555,527 @@ __device__ __forceinline__ void rocmfp4_int8_rows(const uint8_t* weight, const i
 ROCMFP4_INT8(q4_0_rocmfp4, 2)
 ROCMFP4_INT8(q4_0_rocmfp4_fast, 1)
 
+// ---- Q8_0 over int8 x ------------------------------------------------------------------
+// Q8_0 read where it lies, meeting x quantized per 32 values (quantize_x) four
+// codes per v_dot4, as llama.cpp's MMVQ does: its codes are int8 already. Eight
+// blocks of 34 bytes (an F16 scale, 32 codes) are taken as one of 272, which
+// rows of whole 256s keep 16-byte aligned. Lane j takes blocks 2j and 2j + 1,
+// 68 bytes from a word: block 2j's codes start 2 bytes into its first word
+// (joined with v_alignbyte), block 2j + 1's scale is the high half of word 8
+// and its codes are words 9 .. 16. One routine serves any number of vectors and
+// rows per wave, so a verification's tokens get exactly a decode step's results.
+struct Q8_0Lane {
+  static constexpr int BYTES = 272;
+  uint32_t w[17];
+  __device__ void load(const uint8_t* b, int j) {
+    const uint32_t* words = reinterpret_cast<const uint32_t*>(b + 68 * j);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const words4_at_word v = *reinterpret_cast<const words4_at_word*>(words + 4 * i);
+      w[4 * i] = v.x;
+      w[4 * i + 1] = v.y;
+      w[4 * i + 2] = v.z;
+      w[4 * i + 3] = v.w;
+    }
+    w[16] = words[16];
+  }
+  // The lane's 64 codes as 16 words, and its two blocks' scales.
+  __device__ void decode(uint32_t (&codes)[16], float (&scales)[2]) const {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      codes[i] = __builtin_amdgcn_alignbyte(w[i + 1], w[i], 2);
+      codes[8 + i] = w[9 + i];
+    }
+    scales[0] = __half2float(__ushort_as_half(uint16_t(w[0] & 0xFFFF)));
+    scales[1] = __half2float(__ushort_as_half(uint16_t(w[8] >> 16)));
+  }
+};
+
+// The lane's share of `vectors` dots: its 64 codes against x's quantized
+// values at `x_block` (a block of 256), for each vector.
+__device__ __forceinline__ void q8_0_int8_dots(const uint32_t (&codes)[16], const float (&scales)[2],
+                                               const int8_t* xq, const float* xd, int cols, int x_block, int j,
+                                               int vectors, float (&sums)[MAX_VECTORS]) {
+#pragma clang fp contract(off)  // see direct_rows
+#pragma unroll
+  for (int v = 0; v < MAX_VECTORS; ++v)
+    if (v < vectors) {
+      const uint4* xw = reinterpret_cast<const uint4*>(xq + (long long)v * cols + x_block * 256 + 64 * j);
+      int low = 0, high = 0;
+#pragma unroll
+      for (int i = 0; i < 2; ++i) {
+        const uint4 a = xw[i], b = xw[2 + i];
+        low = dot_ss(codes[4 * i], int(a.x), low);
+        low = dot_ss(codes[4 * i + 1], int(a.y), low);
+        low = dot_ss(codes[4 * i + 2], int(a.z), low);
+        low = dot_ss(codes[4 * i + 3], int(a.w), low);
+        high = dot_ss(codes[8 + 4 * i], int(b.x), high);
+        high = dot_ss(codes[8 + 4 * i + 1], int(b.y), high);
+        high = dot_ss(codes[8 + 4 * i + 2], int(b.z), high);
+        high = dot_ss(codes[8 + 4 * i + 3], int(b.w), high);
+      }
+      const float2 d = *reinterpret_cast<const float2*>(xd + (long long)v * (cols / 32) + x_block * 8 + 2 * j);
+      sums[v] += d.x * scales[0] * float(low) + d.y * scales[1] * float(high);
+    }
+}
+
+// ROWS virtual rows per wave from `first_row`, each GROUP consecutive real rows
+// of cols / 256 blocks walked as one (as rocmfp4_int8_rows); y [vectors][rows].
+// With `streams_x`, each result also joins the residual streams there
+// ([vectors][streams][rows]) as streams_combine adds it: x += 2 sigmoid(logit /
+// streams) y, `logits` [vectors][streams].
+template <int ROWS, int GROUP>
+__device__ __forceinline__ void q8_0_int8_rows(const uint8_t* weight, const int8_t* xq, const float* xd, float* y,
+                                               int first_row, int rows, int cols, int vectors,
+                                               float* streams_x = nullptr, const float* logits = nullptr,
+                                               int streams = 0) {
+  const long long row_bytes = (long long)(cols / 256) * Q8_0Lane::BYTES;
+  const int row_blocks = cols / 256, blocks = row_blocks * GROUP, lane = threadIdx.x % WAVE, j = lane % 4;
+  const uint8_t* starts[ROWS];
+#pragma unroll
+  for (int r = 0; r < ROWS; ++r) starts[r] = weight + min(first_row + r * GROUP, rows - GROUP) * row_bytes;
+  float sums[ROWS][MAX_VECTORS] = {};
+  for (int pass = 0; pass < blocks; pass += WAVE / 4) {
+    const int block = pass + lane / 4, x_block = GROUP == 1 ? block : block % row_blocks;
+    if (block >= blocks) break;
+    Q8_0Lane loaded[ROWS];
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) loaded[r].load(starts[r] + block * Q8_0Lane::BYTES, j);
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) {
+      uint32_t codes[16];
+      float scales[2];
+      loaded[r].decode(codes, scales);
+      q8_0_int8_dots(codes, scales, xq, xd, cols, x_block, j, vectors, sums[r]);
+    }
+  }
+  constexpr int WIDTH = WAVE / GROUP;
+#pragma unroll
+  for (int r = 0; r < ROWS; ++r)
+#pragma unroll
+    for (int v = 0; v < MAX_VECTORS; ++v)
+      if (v < vectors) {
+        const float sum = gather_sum(sums[r][v], WIDTH);
+        const int row = first_row + r * GROUP + lane / WIDTH;
+        // every lane of the row's group holds its sum: lane j adds stream j
+        const int part = lane % WIDTH;
+        if (first_row + r * GROUP < rows) {
+          if (part == 0) y[(long long)v * rows + row] = sum;
+          if (part < streams)
+            streams_x[((long long)v * streams + part) * rows + row] +=
+                2.0f / (1.0f + expf(-logits[v * streams + part] / float(streams))) * sum;
+        }
+      }
+}
+
+// Few long rows: SPLIT waves of a workgroup share each row, wave s taking
+// blocks 8s + i, 8 (SPLIT + s) + i, … (i its lane / 4), and their sums meet in
+// LDS in a fixed order. A workgroup takes WAVES_PER_BLOCK / SPLIT rows.
+template <int SPLIT>
+__device__ __forceinline__ void q8_0_int8_split(const uint8_t* weight, const int8_t* xq, const float* xd, float* y,
+                                                int rows, int cols, int vectors) {
+  __shared__ float partial[WAVES_PER_BLOCK][MAX_VECTORS];
+  constexpr int ROWS_PER_BLOCK = WAVES_PER_BLOCK / SPLIT;
+  const int wave = threadIdx.x / WAVE, lane = threadIdx.x % WAVE, j = lane % 4, s = wave % SPLIT;
+  const int row = blockIdx.x * ROWS_PER_BLOCK + wave / SPLIT;
+  const int blocks = cols / 256;
+  float sums[MAX_VECTORS] = {};
+  if (row < rows) {
+    const uint8_t* start = weight + (long long)row * blocks * Q8_0Lane::BYTES;
+    for (int pass = 8 * s; pass < blocks; pass += 8 * SPLIT) {
+      const int block = pass + lane / 4;
+      if (block >= blocks) break;
+      Q8_0Lane loaded;
+      loaded.load(start + block * Q8_0Lane::BYTES, j);
+      uint32_t codes[16];
+      float scales[2];
+      loaded.decode(codes, scales);
+      q8_0_int8_dots(codes, scales, xq, xd, cols, block, j, vectors, sums);
+    }
+  }
+#pragma unroll
+  for (int v = 0; v < MAX_VECTORS; ++v)
+    if (v < vectors) {
+      const float sum = gather_sum(sums[v], WAVE);
+      if (lane == 0) partial[wave][v] = sum;
+    }
+  __syncthreads();
+  if (s == 0 && lane < vectors && row < rows) {
+    float total = 0.0f;
+#pragma unroll
+    for (int i = 0; i < SPLIT; ++i) total += partial[wave + i][lane];
+    y[(long long)lane * rows + row] = total;
+  }
+}
+
+#define Q8_0_INT8_GROUP(group)                                                                             \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_int8_group##group##_q8_0(    \
+      const uint8_t* weight, const int8_t* xq, const float* xd, float* y, int rows, int cols, int vectors) { \
+    const int first_row = (blockIdx.x * WAVES_PER_BLOCK + threadIdx.x / WAVE) * group;                      \
+    if (first_row >= rows) return;                                                                         \
+    q8_0_int8_rows<1, group>(weight, xq, xd, y, first_row, rows, cols, vectors);                           \
+  }
+#define Q8_0_INT8_SPLIT(split)                                                                             \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_int8_split##split##_q8_0(   \
+      const uint8_t* weight, const int8_t* xq, const float* xd, float* y, int rows, int cols, int vectors) { \
+    q8_0_int8_split<split>(weight, xq, xd, y, rows, cols, vectors);                                       \
+  }
+
+// a row a wave: one load in flight per lane measured as fast as two or four
+Q8_0_INT8_GROUP(1)
+Q8_0_INT8_GROUP(2)
+Q8_0_INT8_GROUP(4)
+Q8_0_INT8_GROUP(8)
+Q8_0_INT8_SPLIT(2)
+Q8_0_INT8_SPLIT(4)
+Q8_0_INT8_SPLIT(8)
+
+extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_int8_multi_q8_0(
+    const uint8_t* w0, float* y0, int r0, const uint8_t* w1, float* y1, int r1, const uint8_t* w2, float* y2,
+    int r2, const uint8_t* w3, float* y3, int r3, const int8_t* xq, const float* xd, int cols, int vectors) {
+  Matrix m;
+  if (!pick_matrix(1, w0, y0, r0, w1, y1, r1, w2, y2, r2, w3, y3, r3, m)) return;
+  q8_0_int8_rows<1, 1>(m.weight, xq, xd, m.y, m.wave, m.rows, cols, vectors);
+}
+
+extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_int8_streams_q8_0(
+    const uint8_t* weight, const int8_t* xq, const float* xd, float* y, int rows, int cols, int vectors,
+    float* streams_x, const float* logits, int streams) {
+  const int row = blockIdx.x * WAVES_PER_BLOCK + threadIdx.x / WAVE;
+  if (row >= rows) return;
+  q8_0_int8_rows<1, 1>(weight, xq, xd, y, row, rows, cols, vectors, streams_x, logits, streams);
+}
+
+// ---- hyper-connections on Q8_0 --------------------------------------------------------
+// A hyper-connection's read of the residual streams (Qwen 4's `mix`) in two
+// launches instead of nine, for up to HC_TOKENS tokens. x is [tokens][streams ×
+// 2048]: one stream is eight blocks of 256, one wave's quads.
+
+constexpr int HC_TOKENS = 4;
+constexpr int HC_WIDTH = 2048;
+
+// 64 values of a lane, quantized as quantize_block would: per 32, xd = max|v| /
+// 127, codes round(v / xd).
+__device__ inline void quantize_lane(const float (&v)[64], uint32_t (&codes)[16], float (&scales)[2]) {
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {
+    float amax = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[32 * h + i]));
+    const float d = amax / 127.0f, inverse = d == 0.0f ? 0.0f : 127.0f / amax;
+    scales[h] = d;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+      uint32_t word = 0;
+#pragma unroll
+      for (int b = 0; b < 4; ++b) {
+        const int q = int(rintf(v[32 * h + 4 * w + b] * inverse));
+        word |= uint32_t(uint8_t(int8_t(q))) << (8 * b);
+      }
+      codes[8 * h + w] = word;
+    }
+  }
+}
+
+// The lane's codes against a weight lane's: its share of one dot.
+__device__ inline float q8_0_lane_dot(const uint32_t (&w)[16], const float (&ws)[2], const uint32_t (&x)[16],
+                                      const float (&xs)[2]) {
+#pragma clang fp contract(off)  // see direct_rows
+  int low = 0, high = 0;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    low = dot_ss(w[i], int(x[i]), low);
+    high = dot_ss(w[8 + i], int(x[8 + i]), high);
+  }
+  return xs[0] * ws[0] * float(low) + xs[1] * ws[1] * float(high);
+}
+
+// First half: each stream of x normed (RMS, weights + offset), then down and
+// inject (rows `down_rows` of it, then `streams` of inject when given) against
+// the normed streams, quantized in registers: low[t] = silu(down · n / streams),
+// writes[t] = inject · n. Workgroup 0 writes the normed streams. A workgroup's
+// 64 quads take a row's blocks once per `parts` (64 / blocks), each part
+// ROWS_PER_LANE rows; their sums meet in LDS in a fixed order.
+template <int ROWS_PER_LANE>
+__device__ void hc_down(const float* x, const float* norm, float epsilon, float offset, int streams,
+                        const uint8_t* down, int down_rows, const uint8_t* inject, float* normed, float* low,
+                        float* writes, int tokens) {
+  __shared__ float partial[WAVES_PER_BLOCK][ROWS_PER_LANE][HC_TOKENS];
+  const int cols = streams * HC_WIDTH, blocks = cols / 256, parts = 64 / blocks;
+  const int wave = threadIdx.x / WAVE, lane = threadIdx.x % WAVE, j = lane % 4, quad = threadIdx.x / 4;
+  const int block = quad % blocks, part = quad / blocks;
+  const int at = block * 256 + 64 * j;
+  // the weights first: their loads are in flight while x is normed
+  const int rows = down_rows + (inject ? streams : 0);
+  const int first = (blockIdx.x * parts + part) * ROWS_PER_LANE;
+  const long long row_bytes = (long long)blocks * Q8_0Lane::BYTES;
+  Q8_0Lane loaded[ROWS_PER_LANE];
+#pragma unroll
+  for (int r = 0; r < ROWS_PER_LANE; ++r) {
+    const int row = min(first + r, rows - 1);
+    const uint8_t* start = row < down_rows ? down + row * row_bytes : inject + (row - down_rows) * row_bytes;
+    loaded[r].load(start + block * Q8_0Lane::BYTES, j);
+  }
+  // x normed and quantized once per workgroup through LDS, a thread per block
+  // of 32 (as quantize_lane makes it); each lane then takes its 64
+  __shared__ float squares[HC_TOKENS][WAVES_PER_BLOCK];
+  __shared__ uint32_t x_codes[HC_TOKENS][2048];  // 8192 int8 codes per token
+  __shared__ float x_scales[HC_TOKENS][256];
+  const int x_blocks = cols / 32, per_wave_values = WAVE * 32;
+  for (int t = 0; t < tokens; ++t) {
+    float sum = 0.0f;
+    for (int q = threadIdx.x; q < x_blocks; q += blockDim.x) {
+      const float4* xv = reinterpret_cast<const float4*>(x + (long long)t * cols + 32 * q);
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float4 v = xv[i];
+        sum += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+      }
+    }
+    sum = gather_sum(sum, WAVE);
+    if (lane == 0) squares[t][wave] = sum;
+  }
+  __syncthreads();
+  for (int t = 0; t < tokens; ++t)
+    for (int q = threadIdx.x; q < x_blocks; q += blockDim.x) {
+      // the stream's waves of sums: HC_WIDTH values over per_wave_values each
+      const int s0 = q * 32 / HC_WIDTH, waves_per_stream = HC_WIDTH / per_wave_values;
+      float total = 0.0f;
+      for (int w = 0; w < waves_per_stream; ++w) total += squares[t][s0 * waves_per_stream + w];
+      const float r = 1.0f / sqrtf(total / float(HC_WIDTH) + epsilon);
+      const float4* xv = reinterpret_cast<const float4*>(x + (long long)t * cols + 32 * q);
+      const float4* nv = reinterpret_cast<const float4*>(norm + 32 * q);
+      float v[32];
+      float amax = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float4 a = xv[i], w = nv[i];
+        v[4 * i] = a.x * r * (w.x + offset);
+        v[4 * i + 1] = a.y * r * (w.y + offset);
+        v[4 * i + 2] = a.z * r * (w.z + offset);
+        v[4 * i + 3] = a.w * r * (w.w + offset);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) amax = fmaxf(amax, fabsf(v[4 * i + k]));
+      }
+      if (blockIdx.x == 0) {
+        float4* out = reinterpret_cast<float4*>(normed + (long long)t * cols + 32 * q);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) out[i] = make_float4(v[4 * i], v[4 * i + 1], v[4 * i + 2], v[4 * i + 3]);
+      }
+      const float inverse = amax == 0.0f ? 0.0f : 127.0f / amax;
+#pragma unroll
+      for (int w = 0; w < 8; ++w) {
+        uint32_t word = 0;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) word |= uint32_t(uint8_t(int8_t(int(rintf(v[4 * w + k] * inverse))))) << (8 * k);
+        x_codes[t][8 * q + w] = word;
+      }
+      x_scales[t][q] = amax / 127.0f;
+    }
+  __syncthreads();
+  uint32_t codes[HC_TOKENS][16];
+  float scales[HC_TOKENS][2];
+#pragma unroll
+  for (int t = 0; t < HC_TOKENS; ++t)
+    if (t < tokens) {
+      const int q = at / 32;
+#pragma unroll
+      for (int w = 0; w < 16; ++w) codes[t][w] = x_codes[t][8 * q + w];
+      scales[t][0] = x_scales[t][q];
+      scales[t][1] = x_scales[t][q + 1];
+    }
+  float sums[ROWS_PER_LANE][HC_TOKENS] = {};
+#pragma unroll
+  for (int r = 0; r < ROWS_PER_LANE; ++r) {
+    uint32_t w[16];
+    float ws[2];
+    loaded[r].decode(w, ws);
+#pragma unroll
+    for (int t = 0; t < HC_TOKENS; ++t)
+      if (t < tokens) sums[r][t] = q8_0_lane_dot(w, ws, codes[t], scales[t]);
+  }
+#pragma unroll
+  for (int r = 0; r < ROWS_PER_LANE; ++r)
+#pragma unroll
+    for (int t = 0; t < HC_TOKENS; ++t)
+      if (t < tokens) {
+        const float sum = gather_sum(sums[r][t], WAVE);
+        if (lane == 0) partial[wave][r][t] = sum;
+      }
+  __syncthreads();
+  // one thread per (part, row, token): the part's waves in order
+  const int waves_per_part = blocks / 8;
+  const int i = threadIdx.x;
+  if (i < parts * ROWS_PER_LANE * HC_TOKENS) {
+    const int p = i / (ROWS_PER_LANE * HC_TOKENS), r = i / HC_TOKENS % ROWS_PER_LANE, t = i % HC_TOKENS;
+    const int row = (blockIdx.x * parts + p) * ROWS_PER_LANE + r;
+    if (t < tokens && row < rows) {
+      float total = 0.0f;
+      for (int w = 0; w < waves_per_part; ++w) total += partial[p * waves_per_part + w][r][t];
+      if (row < down_rows) {
+        const float z = total / float(streams);
+        low[(long long)t * down_rows + row] = z / (1.0f + expf(-z));
+      } else
+        writes[(long long)t * streams + row - down_rows] = total;
+    }
+  }
+}
+
+#define HC_DOWN(rows_per_lane)                                                                             \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) hc_down_q8_0(                     \
+      const float* x, const float* norm, float epsilon, float offset, int streams, const uint8_t* down,   \
+      int down_rows, const uint8_t* inject, float* normed, float* low, float* writes, int tokens) {       \
+    hc_down<rows_per_lane>(x, norm, epsilon, offset, streams, down, down_rows, inject, normed, low, writes, \
+                           tokens);                                                                       \
+  }
+// four rows a lane: fewer workgroups norm and quantize x than with one or two
+HC_DOWN(4)
+
+// Second half: gates = up · low (up [streams × 2048][256]: one block a row),
+// out[t][c] = mean_s sigmoid(gates[t][s][c]) × normed[t][s][c]. A wave takes
+// eight channels, lane quad q channel c0 + q, its four lanes one row's block;
+// low is quantized in registers.
+constexpr int HC_STREAMS = 4;
+
+// A workgroup's 64 channels are also written quantized (xq non-null), as
+// quantize_block would: the next products read them so.
+extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK)
+    hc_up_mix_q8_0(const uint8_t* up, const float* low, const float* normed, float* out, int streams, int tokens,
+                   int8_t* xq, float* xd, float* xs) {
+  __shared__ float mixed[HC_TOKENS][WAVES_PER_BLOCK * 8];
+  const int lane = threadIdx.x % WAVE, j = lane % 4;
+  const int c = (int)wave_index() * 8 + lane / 4;  // the grid covers HC_WIDTH exactly
+  Q8_0Lane loaded[HC_STREAMS];
+#pragma unroll
+  for (int s = 0; s < HC_STREAMS; ++s)
+    if (s < streams) loaded[s].load(up + (long long)(s * HC_WIDTH + c) * Q8_0Lane::BYTES, j);
+  float values[HC_TOKENS][HC_STREAMS];
+#pragma unroll
+  for (int t = 0; t < HC_TOKENS; ++t)
+#pragma unroll
+    for (int s = 0; s < HC_STREAMS; ++s)
+      if (t < tokens && s < streams) values[t][s] = normed[((long long)t * streams + s) * HC_WIDTH + c];
+  // low quantized once per workgroup, a wave per block of 32 (as
+  // quantize_lane makes it), through LDS: each lane then takes its 64
+  __shared__ uint32_t low_codes[HC_TOKENS][64];
+  __shared__ float low_scales[HC_TOKENS][8];
+  for (int t = 0; t < tokens; ++t) {
+    const float value = low[(long long)t * 256 + threadIdx.x];
+    float amax = fabsf(value);
+#pragma unroll
+    for (int offset = 16; offset > 0; offset /= 2) amax = fmaxf(amax, __shfl_xor(amax, offset, 32));
+    const float inverse = amax == 0.0f ? 0.0f : 127.0f / amax;
+    reinterpret_cast<int8_t*>(low_codes[t])[threadIdx.x] = int8_t(int(rintf(value * inverse)));
+    if (lane == 0) low_scales[t][threadIdx.x / WAVE] = amax / 127.0f;
+  }
+  __syncthreads();
+  uint32_t codes[HC_TOKENS][16];
+  float scales[HC_TOKENS][2];
+#pragma unroll
+  for (int t = 0; t < HC_TOKENS; ++t)
+    if (t < tokens) {
+#pragma unroll
+      for (int w = 0; w < 16; ++w) codes[t][w] = low_codes[t][16 * j + w];
+      scales[t][0] = low_scales[t][2 * j];
+      scales[t][1] = low_scales[t][2 * j + 1];
+    }
+  float sums[HC_TOKENS] = {};
+#pragma unroll
+  for (int s = 0; s < HC_STREAMS; ++s)
+    if (s < streams) {
+      uint32_t w[16];
+      float ws[2];
+      loaded[s].decode(w, ws);
+#pragma unroll
+      for (int t = 0; t < HC_TOKENS; ++t)
+        if (t < tokens) {
+          const float g = gather_sum(q8_0_lane_dot(w, ws, codes[t], scales[t]), 4);
+          sums[t] += values[t][s] / (1.0f + expf(-g));
+        }
+    }
+  if (j == 0)
+#pragma unroll
+    for (int t = 0; t < HC_TOKENS; ++t)
+      if (t < tokens) {
+        const float value = sums[t] / float(streams);
+        out[(long long)t * HC_WIDTH + c] = value;
+        mixed[t][c % (WAVES_PER_BLOCK * 8)] = value;
+      }
+  if (!xq) return;
+  __syncthreads();
+  // waves 0 and 1 quantize the workgroup's two blocks of 32, token by token
+  const int wave = threadIdx.x / WAVE;
+  if (wave < 2)
+    for (int t = 0; t < tokens; ++t) {
+      const long long block = ((long long)t * HC_WIDTH + blockIdx.x * WAVES_PER_BLOCK * 8) / 32 + wave;
+      quantize_block(mixed[t][32 * wave + lane], block, xq, xd, xs);
+    }
+}
+
+// ---- a cheaper copy of a draft-only weight ---------------------------------------------
+// Q6_K rows to Q4_K, one thread per block of 256: each value decoded, then per
+// sub-block of 32 a scale and minimum (6 bits against the block's F16 d and
+// dmin), the values rounded to 0..15. A draft head read through it costs
+// 144 bytes per 256 values instead of 210; drafts only move acceptance.
+extern "C" __global__ void requantize_q6_k_q4_k(const uint8_t* source, uint8_t* target, long long blocks) {
+  const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= blocks) return;
+  const uint8_t* b = source + index * 210;
+  const uint8_t* ql = b;
+  const uint8_t* qh = b + 128;
+  const int8_t* sc = reinterpret_cast<const int8_t*>(b + 192);
+  const float d = __half2float(*reinterpret_cast<const __half*>(b + 208));
+  float y[256];
+  for (int n = 0; n < 2; ++n)
+    for (int l = 0; l < 32; ++l) {
+      const int is = l / 16;
+      const uint8_t low = ql[64 * n + l], high = ql[64 * n + l + 32], h = qh[32 * n + l];
+      y[128 * n + l] = d * sc[8 * n + is] * float(int((low & 0xF) | ((h & 3) << 4)) - 32);
+      y[128 * n + l + 32] = d * sc[8 * n + is + 2] * float(int((high & 0xF) | (((h >> 2) & 3) << 4)) - 32);
+      y[128 * n + l + 64] = d * sc[8 * n + is + 4] * float(int((low >> 4) | (((h >> 4) & 3) << 4)) - 32);
+      y[128 * n + l + 96] = d * sc[8 * n + is + 6] * float(int((high >> 4) | (((h >> 6) & 3) << 4)) - 32);
+    }
+  float scales[8], minimums[8], top_scale = 0.0f, top_minimum = 0.0f;
+  for (int s = 0; s < 8; ++s) {
+    float lo = y[32 * s], hi = y[32 * s];
+    for (int i = 1; i < 32; ++i) {
+      lo = fminf(lo, y[32 * s + i]);
+      hi = fmaxf(hi, y[32 * s + i]);
+    }
+    lo = fminf(lo, 0.0f);
+    scales[s] = (hi - lo) / 15.0f;
+    minimums[s] = -lo;
+    top_scale = fmaxf(top_scale, scales[s]);
+    top_minimum = fmaxf(top_minimum, minimums[s]);
+  }
+  const float dd = top_scale / 63.0f, dmin = top_minimum / 63.0f;
+  const __half dh = __float2half(dd), mh = __float2half(dmin);
+  const float dq = __half2float(dh), mq = __half2float(mh);
+  int sc6[8], m6[8];
+  for (int s = 0; s < 8; ++s) {
+    sc6[s] = dq > 0.0f ? min(63, int(rintf(scales[s] / dq))) : 0;
+    m6[s] = mq > 0.0f ? min(63, int(rintf(minimums[s] / mq))) : 0;
+  }
+  uint8_t* o = target + index * 144;
+  *reinterpret_cast<__half*>(o) = dh;
+  *reinterpret_cast<__half*>(o + 2) = mh;
+  for (int j = 0; j < 4; ++j) {
+    o[4 + j] = uint8_t(sc6[j] | ((sc6[j + 4] >> 4) << 6));
+    o[4 + j + 4] = uint8_t(m6[j] | ((m6[j + 4] >> 4) << 6));
+    o[4 + j + 8] = uint8_t((sc6[j + 4] & 0xF) | ((m6[j + 4] & 0xF) << 4));
+  }
+  for (int j = 0; j < 4; ++j)
+    for (int l = 0; l < 32; ++l) {
+      int q[2];
+      for (int half = 0; half < 2; ++half) {
+        const int s = 2 * j + half;
+        const float step = dq * sc6[s], offset = mq * m6[s];
+        q[half] = step > 0.0f ? max(0, min(15, int(rintf((y[64 * j + 32 * half + l] + offset) / step)))) : 0;
+      }
+      o[16 + 32 * j + l] = uint8_t(q[0] | (q[1] << 4));
+    }
+}
+
 // ---- a prompt's experts on the matrix units (ROCmFP4) ----------------------------------
 // An expert's batch of up to 16 slots (group_slots) against 16 of its weight
 // rows per wave, as tiles of v_wmma_f32_16x16x16_f16: A = the slots' x rounded
@@ -1641,6 +2162,192 @@ __device__ void experts_matrix(const uint8_t* gate, const uint8_t* up, long long
 EXPERTS_MATRIX(q4_0_rocmfp4, 2)
 EXPERTS_MATRIX(q4_0_rocmfp4_fast, 1)
 
+// ---- a prompt's experts on the matrix units (K-quants, Q8_0) --------------------------
+// experts_matrix for blocks of 256 read in place: lane l takes row l % 16's
+// 64 values of unit u (block u / 4, lane part j = u % 4) and hands them to
+// v_wmma 16 at a time (`values(lane, j, step)`), decoded to F16 as the dense
+// GEMMs' dequantization does.
+
+// N words starting at any byte: N + 1 aligned loads joined by v_alignbyte.
+template <int N>
+__device__ inline void words_from(const uint8_t* at, uint32_t (&out)[N]) {
+  const int shift = int(reinterpret_cast<uintptr_t>(at) & 3);
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(at - shift);
+  uint32_t current = w[0];
+#pragma unroll
+  for (int i = 0; i < N; ++i) {
+    const uint32_t next = w[i + 1];
+    out[i] = __builtin_amdgcn_alignbyte(next, current, shift);
+    current = next;
+  }
+}
+
+struct Q4KMatrix {
+  static constexpr int BYTES = 144;
+  using Lane = Q4KDirect::Lane;
+  __device__ static Lane load(const uint8_t* b, int j) { return Q4KDirect::load(b, j); }
+  // elements 16 step .. of the lane's 64: low nibbles of bytes 0-15 and 16-31,
+  // then their high nibbles (sub-block 2j, then 2j + 1)
+  __device__ static half16 values(const Lane& l, int j, int step) {
+    float scale, minimum;
+    k_scale_min(l.header, 2 * j + step / 2, scale, minimum);
+    const uint4& w = step % 2 == 0 ? l.low : l.high;
+    const uint32_t q[4] = {w.x, w.y, w.z, w.w};
+    const int shift = step >= 2 ? 4 : 0;
+    half16 out;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int b = 0; b < 4; ++b)
+        out[4 * i + b] = (_Float16)(scale * float((q[i] >> (8 * b + shift)) & 0xF) - minimum);
+    return out;
+  }
+};
+
+struct Q5KMatrix {
+  static constexpr int BYTES = 176;
+  using Lane = Q5KDirect::Lane;
+  __device__ static Lane load(const uint8_t* b, int j) { return Q5KDirect::load(b, j); }
+  __device__ static half16 values(const Lane& l, int j, int step) {
+    float scale, minimum;
+    k_scale_min(l.header, 2 * j + step / 2, scale, minimum);
+    const uint4& w = step % 2 == 0 ? l.low : l.high;
+    const uint4& h = step % 2 == 0 ? l.qh0 : l.qh1;
+    const uint32_t q[4] = {w.x, w.y, w.z, w.w}, hb[4] = {h.x, h.y, h.z, h.w};
+    const int shift = step >= 2 ? 4 : 0, bit = 2 * j + step / 2;
+    half16 out;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int b = 0; b < 4; ++b) {
+        const int code = int((q[i] >> (8 * b + shift)) & 0xF) | int(((hb[i] >> (8 * b + bit)) & 1) << 4);
+        out[4 * i + b] = (_Float16)(scale * float(code) - minimum);
+      }
+    return out;
+  }
+};
+
+struct Q8_0Matrix {
+  static constexpr int BYTES = Q8_0Lane::BYTES;
+  using Lane = Q8_0Lane;
+  __device__ static Lane load(const uint8_t* b, int j) {
+    Lane l;
+    l.load(b, j);
+    return l;
+  }
+  __device__ static half16 values(const Lane& l, int, int step) {
+    uint32_t codes[16];
+    float scales[2];
+    l.decode(codes, scales);
+    half16 out;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int b = 0; b < 4; ++b) out[4 * i + b] = (_Float16)(scales[step / 2] * float(signed_byte(codes[4 * step + i], b)));
+    return out;
+  }
+};
+
+// Q6_K: ql[128], qh[64], scales[16] (int8), d. Lane j's 64 values are half n =
+// j / 2's elements 64 (j % 2) .. + 63: ql[64n ..] low nibbles (j even) or high
+// ones (j odd), qh[32n ..] bits 0-1 / 2-3 (even) or 4-5 / 6-7 (odd), scales
+// 8n + 4 (j % 2) + step.
+struct Q6KMatrix {
+  static constexpr int BYTES = 210;
+  struct Lane {
+    uint32_t ql[16], qh[8], scales;
+    float d;
+  };
+  __device__ static Lane load(const uint8_t* b, int j) {
+    const int n = j / 2;
+    Lane l;
+    words_from<16>(b + 64 * n, l.ql);
+    words_from<8>(b + 128 + 32 * n, l.qh);
+    uint32_t s[1];
+    words_from<1>(b + 192 + 8 * n + 4 * (j % 2), s);
+    l.scales = s[0];
+    l.d = __half2float(*reinterpret_cast<const __half*>(b + 208));
+    return l;
+  }
+  __device__ static half16 values(const Lane& l, int j, int step) {
+    const int odd = j % 2, second = step / 2;  // steps 2 and 3: ql[32 ..], the next qh bits
+    const float scale = l.d * float(int8_t(l.scales >> (8 * step)));
+    const int nibble = 4 * odd, bits = 4 * odd + 2 * second;
+    half16 out;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t q = l.ql[8 * second + 4 * (step % 2) + i], h = l.qh[4 * (step % 2) + i];
+#pragma unroll
+      for (int b = 0; b < 4; ++b) {
+        const int code = int((q >> (8 * b + nibble)) & 0xF) | int(((h >> (8 * b + bits)) & 3) << 4);
+        out[4 * i + b] = (_Float16)(scale * float(code - 32));
+      }
+    }
+    return out;
+  }
+};
+
+template <typename U>
+__device__ void experts_matrix_k(const uint8_t* gate, const uint8_t* up, long long expert_bytes, const int* ids,
+                                 const int* order, const int* batches, const float* x, int divisor, float* y,
+                                 int rows, int cols, int max_batches) {
+  const long long index = wave_index();
+  const int tiles = rows / 16;
+  if (index >= (long long)max_batches * tiles) return;
+  const int batch = index / tiles, first_row = (index % tiles) * 16;
+  const int start = batches[2 * batch], count = batches[2 * batch + 1];
+  if (count == 0) return;
+  const int lane = threadIdx.x % WAVE, l = lane % 16;
+  const float* xs = l < count ? x + (long long)(order[start + l] / divisor) * cols : nullptr;
+  const long long row_bytes = (long long)(cols / 256) * U::BYTES;
+  const long long at = ids[order[start]] * expert_bytes + (first_row + l) * row_bytes;
+  float8 gates = {}, ups = {};
+  for (int unit = 0; unit < cols / 64; ++unit) {
+    const int j = unit % 4;
+    const long long block = (long long)(unit / 4) * U::BYTES;
+    const typename U::Lane g = U::load(gate + at + block, j);
+    typename U::Lane u;
+    if (up) u = U::load(up + at + block, j);
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      half16 a = {};
+      if (xs) {
+        const float4* xv = reinterpret_cast<const float4*>(xs + unit * 64 + step * 16);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const float4 v = xv[i];
+          a[4 * i] = (_Float16)v.x;
+          a[4 * i + 1] = (_Float16)v.y;
+          a[4 * i + 2] = (_Float16)v.z;
+          a[4 * i + 3] = (_Float16)v.w;
+        }
+      }
+      gates = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, U::values(g, j, step), gates);
+      if (up) ups = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, U::values(u, j, step), ups);
+    }
+  }
+#pragma unroll
+  for (int v = 0; v < 8; ++v) {
+    const int r = 2 * v + lane / 16;
+    if (r < count) {
+      const float value = up ? gates[v] / (1.0f + expf(-gates[v])) * ups[v] : gates[v];
+      y[(long long)order[start + r] * rows + first_row + l] = value;
+    }
+  }
+}
+
+#define EXPERTS_MATRIX_K(name, type)                                                                    \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_experts_matrix_##name(   \
+      const uint8_t* gate, const uint8_t* up, long long expert_bytes, const int* ids, const int* order,  \
+      const int* batches, const float* x, int divisor, float* y, int rows, int cols, int max_batches) { \
+    experts_matrix_k<type>(gate, up, expert_bytes, ids, order, batches, x, divisor, y, rows, cols,       \
+                           max_batches);                                                                \
+  }
+EXPERTS_MATRIX_K(q4_k, Q4KMatrix)
+EXPERTS_MATRIX_K(q5_k, Q5KMatrix)
+EXPERTS_MATRIX_K(q6_k, Q6KMatrix)
+EXPERTS_MATRIX_K(q8_0, Q8_0Matrix)
+
 #define DIRECT(name, type)                                                                            \
   extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK)                               \
       matvec_direct_##name(const uint8_t* weight, const float* x, float* y, int rows, int cols) {    \
@@ -1685,6 +2392,302 @@ DIRECT(q5_k, Q5KDirect)
 DIRECT(iq4_xs, IQ4XSDirect)
 DIRECT(q4_0_rocmfp4, RocmFp4Direct<2>)
 DIRECT(q4_0_rocmfp4_fast, RocmFp4Direct<1>)
+
+// Q6_K read straight into registers as Q6KMatrix loads it (its blocks of 210
+// bytes keep lanes only 2-byte aligned: words joined by v_alignbyte). Step s of
+// the lane's 64 values is 16 of them under scale s.
+struct Q6KDirect {
+  static constexpr int BYTES = 210;
+  using Lane = Q6KMatrix::Lane;
+  __device__ static Lane load(const uint8_t* b, int j) { return Q6KMatrix::load(b, j); }
+  using Decoded = Lane;
+  __device__ static const Lane& decode(const Lane& l, int) { return l; }
+  __device__ static float dot(const Lane& l, const float* xs, float, float, int j) {
+#pragma clang fp contract(off)  // see direct_rows
+    const int odd = j % 2;
+    float sum = 0.0f;
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      const int second = step / 2, nibble = 4 * odd, bits = 4 * odd + 2 * second;
+      float part = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const uint32_t q = l.ql[8 * second + 4 * (step % 2) + i], h = l.qh[4 * (step % 2) + i];
+#pragma unroll
+        for (int b = 0; b < 4; ++b) {
+          const int code = int((q >> (8 * b + nibble)) & 0xF) | int(((h >> (8 * b + bits)) & 3) << 4);
+          part = fmaf(float(code - 32), xs[16 * step + 4 * i + b], part);
+        }
+      }
+      sum += l.d * float(int8_t(l.scales >> (8 * step))) * part;
+    }
+    return sum;
+  }
+};
+
+DIRECT(q6_k, Q6KDirect)
+
+
+// ---- experts over int8 x ---------------------------------------------------------------
+// The experts' direct products against x quantized per 32 values (quantize_x:
+// codes, scales, scales × code sums), four codes per v_dot4, as llama.cpp's
+// MMVQ: a lane's 64 weights take a few dot4s where float x takes a
+// conversion and an FMA each. Lane j's x is 16 words of codes and the scales
+// and sums of its two blocks of 32.
+struct XLane {
+  uint32_t q[16];
+  float d[2], s[2];
+};
+
+__device__ inline XLane x_lane(const int8_t* xq, const float* xd, const float* xs, int cols, int x_block, int j) {
+  XLane x;
+  const uint4* w = reinterpret_cast<const uint4*>(xq + x_block * 256 + 64 * j);
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint4 v = w[i];
+    x.q[4 * i] = v.x;
+    x.q[4 * i + 1] = v.y;
+    x.q[4 * i + 2] = v.z;
+    x.q[4 * i + 3] = v.w;
+  }
+  const float2 d = *reinterpret_cast<const float2*>(xd + x_block * 8 + 2 * j);
+  const float2 s = *reinterpret_cast<const float2*>(xs + x_block * 8 + 2 * j);
+  x.d[0] = d.x;
+  x.d[1] = d.y;
+  x.s[0] = s.x;
+  x.s[1] = s.y;
+  return x;
+}
+
+// Q4_K: sub-block 2j's codes are the low nibbles of the lane's 32 bytes, 2j + 1's
+// the high ones: d sc q x - dmin m x, the last from x's sums.
+__device__ inline float q4k_int8(const Q4KDirect::Lane& l, const XLane& x, int j) {
+  const uint32_t q[8] = {l.low.x, l.low.y, l.low.z, l.low.w, l.high.x, l.high.y, l.high.z, l.high.w};
+  int low = 0, high = 0;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    low = dot_us(q[i] & 0x0F0F0F0F, int(x.q[i]), low);
+    high = dot_us((q[i] >> 4) & 0x0F0F0F0F, int(x.q[8 + i]), high);
+  }
+  float scale_low, min_low, scale_high, min_high;
+  k_scale_min(l.header, 2 * j, scale_low, min_low);
+  k_scale_min(l.header, 2 * j + 1, scale_high, min_high);
+  return scale_low * x.d[0] * float(low) - min_low * x.s[0] + scale_high * x.d[1] * float(high) - min_high * x.s[1];
+}
+
+__device__ inline float q5k_int8(const Q5KDirect::Lane& l, const XLane& x, int j) {
+  const uint32_t q[8] = {l.low.x, l.low.y, l.low.z, l.low.w, l.high.x, l.high.y, l.high.z, l.high.w};
+  const uint32_t h[8] = {l.qh0.x, l.qh0.y, l.qh0.z, l.qh0.w, l.qh1.x, l.qh1.y, l.qh1.z, l.qh1.w};
+  int low = 0, high = 0;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    const uint32_t low_bits = ((h[i] >> (2 * j)) & 0x01010101) << 4;
+    const uint32_t high_bits = ((h[i] >> (2 * j + 1)) & 0x01010101) << 4;
+    low = dot_us((q[i] & 0x0F0F0F0F) | low_bits, int(x.q[i]), low);
+    high = dot_us(((q[i] >> 4) & 0x0F0F0F0F) | high_bits, int(x.q[8 + i]), high);
+  }
+  float scale_low, min_low, scale_high, min_high;
+  k_scale_min(l.header, 2 * j, scale_low, min_low);
+  k_scale_min(l.header, 2 * j + 1, scale_high, min_high);
+  return scale_low * x.d[0] * float(low) - min_low * x.s[0] + scale_high * x.d[1] * float(high) - min_high * x.s[1];
+}
+
+// Q6_K: codes 0..63, less 32: per step of 16, sc d xd (sum code x - 32 sum x).
+__device__ inline float q6k_int8(const Q6KMatrix::Lane& l, const XLane& x, int j) {
+  const int odd = j % 2;
+  float sum = 0.0f;
+#pragma unroll
+  for (int step = 0; step < 4; ++step) {
+    const int second = step / 2, nibble = 4 * odd, bits = 4 * odd + 2 * second;
+    int codes = 0, xsum = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t q = l.ql[8 * second + 4 * (step % 2) + i], h = l.qh[4 * (step % 2) + i];
+      const uint32_t c = ((q >> nibble) & 0x0F0F0F0F) | (((h >> bits) & 0x03030303) << 4);
+      const int xw = int(x.q[4 * step + i]);
+      codes = dot_us(c, xw, codes);
+      xsum = dot_us(0x01010101u, xw, xsum);
+    }
+    sum += float(int8_t(l.scales >> (8 * step))) * x.d[step / 2] * float(codes - 32 * xsum);
+  }
+  return l.d * sum;
+}
+
+struct Q4KInt8 {
+  using B = Q4KDirect;
+  __device__ static float dot(const B::Lane& l, const XLane& x, int j) { return q4k_int8(l, x, j); }
+};
+struct Q5KInt8 {
+  using B = Q5KDirect;
+  __device__ static float dot(const B::Lane& l, const XLane& x, int j) { return q5k_int8(l, x, j); }
+};
+struct Q6KInt8 {
+  using B = Q6KDirect;
+  __device__ static float dot(const B::Lane& l, const XLane& x, int j) { return q6k_int8(l, x, j); }
+};
+
+// Q8_0 as the experts' direct kernels take it: Q8_0Lane's blocks of 272.
+struct Q8_0Experts {
+  static constexpr int BYTES = Q8_0Lane::BYTES;
+  using Lane = Q8_0Lane;
+  __device__ static Lane load(const uint8_t* b, int j) {
+    Lane l;
+    l.load(b, j);
+    return l;
+  }
+};
+struct Q8_0Int8 {
+  using B = Q8_0Experts;
+  __device__ static float dot(const Q8_0Lane& l, const XLane& x, int) {
+    uint32_t codes[16];
+    float scales[2];
+    l.decode(codes, scales);
+    int low = 0, high = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      low = dot_ss(codes[i], int(x.q[i]), low);
+      high = dot_ss(codes[8 + i], int(x.q[8 + i]), high);
+    }
+    return scales[0] * x.d[0] * float(low) + scales[1] * x.d[1] * float(high);
+  }
+};
+
+// `direct` over int8 x (row x_row of xq/xd/xs, `cols` wide).
+template <typename T, int ROWS>
+__device__ __forceinline__ void direct_int8(const uint8_t* const (&rows)[ROWS], int blocks, const int8_t* xq,
+                                            const float* xd, const float* xs, int cols, float (&sums)[ROWS]) {
+  using B = typename T::B;
+  const int lane = threadIdx.x % WAVE, j = lane % 4, row_blocks = cols / 256;
+  for (int pass = 0; pass < blocks; pass += WAVE / 4) {
+    const int block = pass + lane / 4;
+    if (block >= blocks) break;
+    typename B::Lane loaded[ROWS];
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) loaded[r] = B::load(rows[r] + block * B::BYTES, j);
+    const XLane x = x_lane(xq, xd, xs, cols, block % row_blocks, j);
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) sums[r] += T::dot(loaded[r], x, j);
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void matvec_experts_direct_int8(long long index, const uint8_t* weight,
+                                                           long long expert_bytes, const int* ids, const int8_t* xq,
+                                                           const float* xd, const float* xs, int divisor, float* y,
+                                                           int rows, int cols, int slots, int group) {
+  using B = typename T::B;
+  constexpr int VIRTUAL = 2;
+  const int pairs = rows / (group * VIRTUAL);
+  if (index >= (long long)slots * pairs) return;
+  const int slot = index / pairs, first_row = (index % pairs) * group * VIRTUAL;
+  const long long row_bytes = (long long)(cols / 256) * B::BYTES;
+  const uint8_t* expert = weight + ids[slot] * expert_bytes;
+  const uint8_t* starts[VIRTUAL] = {expert + first_row * row_bytes, expert + (first_row + group) * row_bytes};
+  const long long x_row = slot / divisor;
+  float sums[VIRTUAL] = {};
+  direct_int8<T, VIRTUAL>(starts, cols / 256 * group, xq + x_row * cols, xd + x_row * (cols / 32),
+                          xs + x_row * (cols / 32), cols, sums);
+  const int width = WAVE / group, lane = threadIdx.x % WAVE;
+#pragma unroll
+  for (int v = 0; v < VIRTUAL; ++v) {
+    const float sum = gather_sum(sums[v], width);
+    if (lane % width == 0) y[(long long)slot * rows + first_row + v * group + lane / width] = sum;
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void matvec_experts_gated_direct_int8(long long index, const uint8_t* gate,
+                                                                 const uint8_t* up, long long expert_bytes,
+                                                                 const int* ids, const int8_t* xq, const float* xd,
+                                                                 const float* xs, int divisor, float* y, int rows,
+                                                                 int cols, int slots) {
+  using B = typename T::B;
+  const int pairs = rows / 2;
+  if (index >= (long long)slots * pairs) return;
+  const int slot = index / pairs;
+  const long long row_bytes = (long long)(cols / 256) * B::BYTES;
+  const int row = (index % pairs) * 2;
+  const long long at = ids[slot] * expert_bytes + row * row_bytes;
+  const uint8_t* starts[4] = {gate + at, up + at, gate + at + row_bytes, up + at + row_bytes};
+  const long long x_row = slot / divisor;
+  float sums[4] = {};
+  direct_int8<T, 4>(starts, cols / 256, xq + x_row * cols, xd + x_row * (cols / 32), xs + x_row * (cols / 32), cols,
+                    sums);
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    const float g = gather_sum(sums[2 * r], WAVE), u = gather_sum(sums[2 * r + 1], WAVE);
+    if (threadIdx.x % WAVE == 0) y[(long long)slot * rows + row + r] = g / (1.0f + expf(-g)) * u;
+  }
+}
+
+#define EXPERTS_INT8(name, type)                                                                           \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_experts_direct_int8_##name(  \
+      const uint8_t* weight, long long expert_bytes, const int* ids, const int8_t* xq, const float* xd,     \
+      const float* xs, int divisor, float* y, int rows, int cols, int slots, int group) {                   \
+    matvec_experts_direct_int8<type>(wave_index(), weight, expert_bytes, ids, xq, xd, xs, divisor, y, rows, \
+                                     cols, slots, group);                                                  \
+  }                                                                                                        \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK)                                     \
+      matvec_experts_gated_direct_int8_##name(const uint8_t* gate, const uint8_t* up, long long expert_bytes, \
+                                              const int* ids, const int8_t* xq, const float* xd,           \
+                                              const float* xs, int divisor, float* y, int rows, int cols,  \
+                                              int slots) {                                                 \
+    matvec_experts_gated_direct_int8<type>(wave_index(), gate, up, expert_bytes, ids, xq, xd, xs, divisor, y, \
+                                           rows, cols, slots);                                             \
+  }
+EXPERTS_INT8(q4_k, Q4KInt8)
+EXPERTS_INT8(q5_k, Q5KInt8)
+EXPERTS_INT8(q6_k, Q6KInt8)
+EXPERTS_INT8(q8_0, Q8_0Int8)
+
+// Dense rows of a K-quant over int8 x, any number of vectors, the weights read
+// once for all: ROWS rows per wave, each vector's sums made as for one, so a
+// verification's tokens get exactly a decode step's results. y [vectors][rows].
+template <typename T, int ROWS>
+__device__ __forceinline__ void int8_dense_rows(const uint8_t* weight, const int8_t* xq, const float* xd,
+                                                const float* xs, float* y, int first_row, int rows, int cols,
+                                                int vectors) {
+  using B = typename T::B;
+  const long long row_bytes = (long long)(cols / 256) * B::BYTES;
+  const int blocks = cols / 256, lane = threadIdx.x % WAVE, j = lane % 4;
+  const uint8_t* starts[ROWS];
+#pragma unroll
+  for (int r = 0; r < ROWS; ++r) starts[r] = weight + min(first_row + r, rows - 1) * row_bytes;
+  float sums[ROWS][MAX_VECTORS] = {};
+  for (int pass = 0; pass < blocks; pass += WAVE / 4) {
+    const int block = pass + lane / 4;
+    if (block >= blocks) break;
+    typename B::Lane loaded[ROWS];
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) loaded[r] = B::load(starts[r] + block * B::BYTES, j);
+#pragma unroll
+    for (int v = 0; v < MAX_VECTORS; ++v)
+      if (v < vectors) {
+        const XLane x = x_lane(xq + (long long)v * cols, xd + (long long)v * (cols / 32),
+                               xs + (long long)v * (cols / 32), cols, block, j);
+#pragma unroll
+        for (int r = 0; r < ROWS; ++r) sums[r][v] += T::dot(loaded[r], x, j);
+      }
+  }
+#pragma unroll
+  for (int r = 0; r < ROWS; ++r)
+#pragma unroll
+    for (int v = 0; v < MAX_VECTORS; ++v)
+      if (v < vectors) {
+        const float sum = gather_sum(sums[r][v], WAVE);
+        if (lane == 0 && first_row + r < rows) y[(long long)v * rows + first_row + r] = sum;
+      }
+}
+
+#define INT8_DENSE(name, type)                                                                             \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) matvec_int8_dense_##name(           \
+      const uint8_t* weight, const int8_t* xq, const float* xd, const float* xs, float* y, int rows,       \
+      int cols, int vectors) {                                                                             \
+    const int first_row = (blockIdx.x * WAVES_PER_BLOCK + threadIdx.x / WAVE) * 2;                         \
+    if (first_row >= rows) return;                                                                         \
+    int8_dense_rows<type, 2>(weight, xq, xd, xs, y, first_row, rows, cols, vectors);                       \
+  }
+INT8_DENSE(q6_k, Q6KInt8)
 
 // F32 matrices of few rows (routers): a workgroup per F32_ROWS rows, each
 // thread loading its float4s of every row straight from memory (all in flight
@@ -1931,3 +2934,161 @@ __device__ void moe_rocmfp4(const float* x, const int* ids, int hidden, int toke
 
 MOE_ROCMFP4_GROUPS(q4_0_rocmfp4, 2)
 MOE_ROCMFP4_GROUPS(q4_0_rocmfp4_fast, 1)
+
+// ---- a mixture of experts in one launch (K-quants, a Q8_0 shared expert) --------------
+// Qwen 4's experts once routed, as the separate launches compute them (so the
+// results are theirs to the bit): the shared expert's gate (shared_expert_gate),
+// its gate and up over int8 x (matvec_experts_gated_direct_int8, Q8_0), its down
+// over its gated values quantized in LDS (q8_0_int8_rows), the routed gate and
+// up (G over int8 x), the routed down (D over each slot's gated values quantized
+// in LDS), then their sum into `out` and into the residual streams as
+// moe_combine_streams adds it. The workgroups take their phases in the order
+// they start (a ticket), so the ones a workgroup waits on have started. `sync`
+// as moe_rocmfp4's: zero between launches, the last workgroup leaves it so.
+// moe_streams' routing counters, in the room moe_rocmfp4's sums use
+enum MoeRouting { ROUTERS = SUMMED, ROUTED = SUMMED + 1 };
+
+struct MoeStreams {
+  const float* route_weights;
+  const float* shared_router;
+  float* gates;  // [tokens]
+  float* out;
+  float* streams_x;
+  const float* logits;
+  int streams;
+};
+
+template <typename G, typename D, int GROUP>
+__device__ void moe_streams(const float* x, const int8_t* xq, const float* xd, const float* xs, const float* router,
+                            float* router_logits, int experts, int* ids, const int* shared_ids, int hidden, int tokens, int k, const uint8_t* gate,
+                            const uint8_t* up, long long gate_bytes, float* gate_out, int intermediate,
+                            const uint8_t* shared_gate, const uint8_t* shared_up, float* shared_gate_out,
+                            const uint8_t* down, long long down_bytes, float* expert_out, const uint8_t* shared_down,
+                            float* shared_out, const MoeStreams& sum, unsigned* sync) {
+  __shared__ unsigned ticket;
+  __shared__ bool last_router;
+  __shared__ float partial[256];
+  __shared__ int8_t gated_q[MOE_SHARED_VALUES];
+  __shared__ float gated_d[MOE_SHARED_VALUES / 32], gated_s[MOE_SHARED_VALUES / 32];
+  if (threadIdx.x == 0) ticket = add_release(sync + TICKET);
+  __syncthreads();
+  const int wave = threadIdx.x / WAVE, lane = threadIdx.x % WAVE;
+  const int slots = tokens * k, pairs = intermediate / 2;
+  auto workgroups = [](long long waves) { return int((waves + WAVES_PER_BLOCK - 1) / WAVES_PER_BLOCK); };
+  const long long shared_gate_waves = (long long)tokens * pairs, gate_waves = (long long)slots * pairs;
+  const int down_per_slot = hidden / (GROUP * 2);  // a multiple of WAVES_PER_BLOCK
+  const long long down_waves = (long long)slots * down_per_slot;
+  const long long shared_down_waves = hidden / GROUP;  // q8_0_int8_rows<1, GROUP>
+  // the router first (matvec_rows_f32_route's): its last workgroup routes
+  const int routers = (experts + F32_ROWS - 1) / F32_ROWS;
+  int at = ticket;
+  if (at < routers) {
+    rows_f32(at * F32_ROWS, router, x, router_logits, experts, hidden, tokens);
+    if (threadIdx.x == 0) {
+      __threadfence();
+      last_router = add_release(sync + ROUTERS) == unsigned(routers - 1);
+    }
+    __syncthreads();
+    if (last_router && wave < tokens) {
+      const float* row = router_logits + (long long)wave * experts;
+      route_token([&](int i) { return __hip_atomic_load(row + i, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT); },
+                  ids + (long long)wave * k, const_cast<float*>(sum.route_weights) + (long long)wave * k, experts, k);
+    }
+    __syncthreads();
+    if (last_router && threadIdx.x == 0) add_release(sync + ROUTED);
+  } else if ((at -= routers) < tokens) {
+    const float gate_value = shared_expert_gate(x + (long long)at * hidden, sum.shared_router, hidden, partial);
+    if (threadIdx.x == 0) {
+      sum.gates[at] = gate_value;
+      add_release(sync + DOWN_WAVES);
+    }
+  } else if ((at -= tokens) < workgroups(shared_gate_waves)) {
+    const long long index = (long long)at * WAVES_PER_BLOCK + wave;
+    if (index < shared_gate_waves) {
+      matvec_experts_gated_direct_int8<Q8_0Int8>(index, shared_gate, shared_up, 0, shared_ids, xq, xd, xs, 1,
+                                                 shared_gate_out, intermediate, hidden, tokens);
+      if (lane == 0) add_release(sync + GATE_WAVES + slots + index / pairs);
+    }
+  } else if ((at -= workgroups(shared_gate_waves)) < workgroups(shared_down_waves)) {
+    // every token's shared gated values, quantized here as quantize_x would
+    for (int t = 0; t < tokens; ++t) wait_for(sync + GATE_WAVES + slots + t, pairs);
+    for (int i = threadIdx.x; i < tokens * intermediate; i += blockDim.x)
+      quantize_block(__hip_atomic_load(shared_gate_out + i, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT), i / 32,
+                     gated_q, gated_d, gated_s);
+    __syncthreads();
+    const int first_row = (at * WAVES_PER_BLOCK + wave) * GROUP;
+    if (first_row < hidden)
+      q8_0_int8_rows<1, GROUP>(shared_down, gated_q, gated_d, shared_out, first_row, hidden, intermediate, tokens);
+    if (lane == 0) add_release(sync + DOWN_WAVES);
+  } else if ((at -= workgroups(shared_down_waves)) < workgroups(gate_waves)) {
+    wait_for(sync + ROUTED, 1);
+    const long long index = (long long)at * WAVES_PER_BLOCK + wave;
+    if (index < gate_waves) {
+      matvec_experts_gated_direct_int8<G>(index, gate, up, gate_bytes, ids, xq, xd, xs, k, gate_out, intermediate,
+                                          hidden, slots);
+      if (lane == 0) add_release(sync + GATE_WAVES + index / pairs);
+    }
+  } else if ((at -= workgroups(gate_waves)) < workgroups(down_waves)) {
+    // a workgroup's waves are all one slot's: its gated values quantized once
+    const int slot = (int)((long long)at * WAVES_PER_BLOCK / down_per_slot);
+    wait_for(sync + GATE_WAVES + slot, pairs);
+    for (int i = threadIdx.x; i < intermediate; i += blockDim.x)
+      quantize_block(
+          __hip_atomic_load(gate_out + (long long)slot * intermediate + i, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT),
+          i / 32, gated_q, gated_d, gated_s);
+    __syncthreads();
+    const long long index = (long long)at * WAVES_PER_BLOCK + wave;
+    if (index < down_waves) {
+      using B = typename D::B;
+      const int first_row = (index % down_per_slot) * GROUP * 2;
+      const long long row_bytes = (long long)(intermediate / 256) * B::BYTES;
+      const uint8_t* expert = down + ids[slot] * down_bytes;
+      const uint8_t* starts[2] = {expert + first_row * row_bytes, expert + (first_row + GROUP) * row_bytes};
+      float sums[2] = {};
+      direct_int8<D, 2>(starts, intermediate / 256 * GROUP, gated_q, gated_d, gated_s, intermediate, sums);
+      constexpr int WIDTH = WAVE / GROUP;
+#pragma unroll
+      for (int v = 0; v < 2; ++v) {
+        const float total = gather_sum(sums[v], WIDTH);
+        if (lane % WIDTH == 0) expert_out[(long long)slot * hidden + first_row + v * GROUP + lane / WIDTH] = total;
+      }
+      if (lane == 0) add_release(sync + DOWN_WAVES);
+    }
+  } else if ((at -= workgroups(down_waves)) < tokens * SUM_WAVES / WAVES_PER_BLOCK) {
+    const int t = at / (SUM_WAVES / WAVES_PER_BLOCK), w = at % (SUM_WAVES / WAVES_PER_BLOCK) * WAVES_PER_BLOCK + wave;
+    wait_for(sync + DOWN_WAVES, unsigned(down_waves + workgroups(shared_down_waves) * WAVES_PER_BLOCK + tokens));
+    const float gate_value = __hip_atomic_load(sum.gates + t, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+    for (int c = w * WAVE + lane; c < hidden; c += SUM_WAVES * WAVE) {
+      const float value = combined(expert_out, sum.route_weights, shared_out, gate_value, nullptr, t, c, k, hidden);
+      sum.out[(long long)t * hidden + c] = value;
+      for (int j = 0; j < sum.streams; ++j)
+        sum.streams_x[((long long)t * sum.streams + j) * hidden + c] +=
+            2.0f / (1.0f + expf(-sum.logits[t * sum.streams + j] / float(sum.streams))) * value;
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x == 0 && add_release(sync + FINISHED) == gridDim.x - 1)
+    for (int i = 0; i < GATE_WAVES + slots + tokens; ++i) sync[i] = 0;
+}
+
+#define MOE_STREAMS(name, gate_type, down_type, group)                                                       \
+  extern "C" __global__ void __launch_bounds__(WAVE * WAVES_PER_BLOCK) moe_streams_##name##_group##group(     \
+      const float* x, const int8_t* xq, const float* xd, const float* xs, const float* router,                \
+      float* router_logits, int experts, int* ids, const int* shared_ids, int hidden, int tokens, int k, const uint8_t* gate, const uint8_t* up, long long gate_bytes,            \
+      float* gate_out, int intermediate, const uint8_t* shared_gate, const uint8_t* shared_up,                \
+      float* shared_gate_out, const uint8_t* down, long long down_bytes, float* expert_out,                    \
+      const uint8_t* shared_down, float* shared_out, const float* route_weights, const float* shared_router,  \
+      float* gates, float* out, float* streams_x, const float* logits, int streams, unsigned* sync) {         \
+    const MoeStreams sum{route_weights, shared_router, gates, out, streams_x, logits, streams};             \
+    moe_streams<gate_type, down_type, group>(x, xq, xd, xs, router, router_logits, experts, ids, shared_ids,   \
+                                             hidden,                                                          \
+                                             tokens, k, gate, up,                                             \
+                                             gate_bytes, gate_out, intermediate, shared_gate, shared_up,      \
+                                             shared_gate_out, down, down_bytes, expert_out, shared_down,      \
+                                             shared_out, sum, sync);                                           \
+  }
+MOE_STREAMS(q4_k_q6_k, Q4KInt8, Q6KInt8, 4)
+MOE_STREAMS(q4_k_q5_k, Q4KInt8, Q5KInt8, 4)
+MOE_STREAMS(q5_k_q6_k, Q5KInt8, Q6KInt8, 4)
+MOE_STREAMS(q5_k_q5_k, Q5KInt8, Q5KInt8, 4)
+

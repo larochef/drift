@@ -1,6 +1,8 @@
 package drift.runner.diffusion
 
 import drift.runner.models.MiniMaxH3Config
+import drift.runner.ops.CpuOps
+import drift.runner.tensor.Shape
 
 import utest.*
 
@@ -36,6 +38,40 @@ object MiniMaxH3ImageTests extends TestSuite {
           )
         assert(weights == expected)
       }
+    }
+    test("re-noising lands on the next level of the picture pointed at") {
+      val ops = new CpuOps
+      val shape = Shape.of(1, 4)
+      val picture = Array(1f, -2f, 0.5f, 3f)
+      val (start, fresh) =
+        (Array(0.3f, 0.1f, -1f, 2f), Array(-1f, 0.4f, 2f, -0.5f))
+      val sigmas = IndexedSeq(0.75f, 0.5f, 0f)
+      def mixed(noise: Array[Float], sigma: Float) =
+        picture.indices
+          .map(i => sigma * noise(i) + (1 - sigma) * picture(i))
+          .toArray
+      def close(left: Array[Float], right: Array[Float]) =
+        left.indices.forall(i => math.abs(left(i) - right(i)) < 1e-5)
+      def velocity(noise: Array[Float]) =
+        ops.fromFloats(
+          shape,
+          picture.indices.map(i => noise(i) - picture(i)).toArray
+        )
+      val x = ops.fromFloats(shape, mixed(start, sigmas(0)))
+      val drawn = scala.collection.mutable.Buffer.empty[Int]
+      val step = FlowSampler.renoising(
+        ops,
+        sigmas,
+        i => {
+          drawn += i
+          fresh
+        }
+      )
+      step(0, x, velocity(start))
+      assert(close(ops.toFloats(x), mixed(fresh, sigmas(1))))
+      // the last step keeps the picture and draws nothing
+      step(1, x, velocity(fresh))
+      assert(close(ops.toFloats(x), picture), drawn.toSeq == Seq(0))
     }
     test("a step over several distilled ones weighs their offsets by share") {
       val weights = MiniMaxH3Config.pddWeights(grid(2), grid(4), 6)

@@ -42,6 +42,29 @@ object FlowSampler {
     ops.add(x, velocity, x)
   }
 
+  /** A re-noising step (sd-cpp's and ComfyUI's `lcm`): the picture the velocity
+    * points at, x₀ = x − σ × v, mixed with fresh noise at the next level, x =
+    * σ′ × noise + (1 − σ′) × x₀. `noiseAt(i)` draws step `i`'s noise in `x`'s
+    * layout; the last step (σ′ = 0) draws none and keeps x₀.
+    */
+  def renoising(
+      ops: Ops,
+      sigmas: IndexedSeq[Float],
+      noiseAt: Int => Array[Float]
+  )(i: Int, x: Tensor, velocity: Tensor): Unit = {
+    ops.scale(velocity, -sigmas(i), velocity)
+    ops.add(x, velocity, x)
+    val next = sigmas(i + 1)
+    if (next > 0) {
+      ops.scale(x, 1 - next, x)
+      val noise = ops.fromFloats(x.shape, noiseAt(i))
+      try {
+        ops.scale(noise, next, noise)
+        ops.add(x, noise, x)
+      } finally ops.release(noise)
+    }
+  }
+
   /** Runs the steps `first` until `last` over `x`, in place.
     *
     *   - `velocityAt(i, into)` writes the model's velocity at step `i`.

@@ -2732,7 +2732,7 @@
       "-H": "2048",
       "--steps": "6",
       "--cfg-scale": "1.0",
-      "--sampling-method": "euler",
+      "--sampling-method": "lcm",
       "--rng": "cpu",
       "--mmap": "",
       "--diffusion-fa": ""
@@ -2747,7 +2747,7 @@
     "pixelDiffusionDecoder": false,
     "initImage": true,
     "referenceImages": "Edit",
-    "promptingNotes": "Wants a detailed English description of the whole picture (MiniMax's API expands every short prompt into one first): subject and action, appearance, setting, framing, medium, lighting and palette, text to render in quotes. Edits name the reference images <Picture 1>, <Picture 2> and so on in the order given, up to 16, and say what changes and what stays. Distilled to 6 steps at CFG 1: no negative prompt, no flow shift. Sides are multiples of 32; it works from about 4 megapixels and is best near 16 (4096 × 4096, 4736 × 3552, 5472 × 3072): drift's runner generates a smaller picture on a 4-megapixel canvas and resizes it back, sd-cpp generates at the size asked.",
+    "promptingNotes": "Wants a detailed English description of the whole picture (MiniMax's API expands every short prompt into one first): subject and action, appearance, setting, framing, medium, lighting and palette, text to render in quotes. Edits name the reference images <Picture 1>, <Picture 2> and so on in the order given, up to 16, and say what changes and what stays. Distilled to 6 steps at CFG 1: no negative prompt, no flow shift. Keep the lcm sampler: euler makes harsh textures and malformed small faces. Sides are multiples of 32; it works from about 4 megapixels and is best near 16 (4096 × 4096, 4736 × 3552, 5472 × 3072): drift's runner generates a smaller picture on a 4-megapixel canvas and resizes it back, sd-cpp generates at the size asked.",
     "assistantTemplateId": null,
     "huggingFaceBaseModels": [
       "MiniMaxAI/MiniMax-H3-Image"

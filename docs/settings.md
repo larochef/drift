@@ -113,7 +113,10 @@ inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
     a mask, and LoRAs. It works from 4 megapixels: a smaller size is
     generated on a 4-megapixel canvas at the same aspect and resized back,
     as MiniMax's own pipeline does (sd-cpp generates at the size asked).
-    Another step count spreads over the same curve. It runs no negative
+    Another step count spreads over the same curve. The **Sampler** field
+    offers `lcm`, the default, which adds fresh noise at each step, and
+    `euler`, which MiniMax's own pipeline runs: it is harsher and spoils
+    small faces and hands. It runs no negative
     prompt and ignores `--flow-shift`. Its text encoder is MiniMax H3's
     Qwen3-VL-32B, whose vision tower reads the references, and its VAE the
     image VAE, not H3's video one. About 12 s a step at 2048², about 17 %

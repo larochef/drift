@@ -30,11 +30,15 @@ import java.nio.file.Path
   *   - Noise from torch's CPU generator of the request's seed, in diffusers'
   *     order: the references' posterior draws, the picture's latents, the
   *     references' noise.
-  *   - Euler steps down the six distilled levels (`MiniMaxH3Config.PddSigmas`),
-  *     one forward a step, each through the output head of its step; another
-  *     step count spreads its levels over the same curve, custom sigmas run as
-  *     given, the heads blended by the levels they span. The checkpoint is
-  *     guidance-distilled: no negative prompt, no CFG, no flow shift.
+  *   - Steps down the six distilled levels (`MiniMaxH3Config.PddSigmas`), one
+  *     forward a step, each through the output head of its step; another step
+  *     count spreads its levels over the same curve, custom sigmas run as
+  *     given, the heads blended by the levels they span. A step re-noises
+  *     (`lcm`, fresh noise off the same generator after the others' draws): the
+  *     released pipeline's Euler (`euler`) reproduces its pictures, but leaves
+  *     small faces, teeth and hands malformed and the texture harsh. The
+  *     checkpoint is guidance-distilled: no negative prompt, no CFG, no flow
+  *     shift.
   *   - img2img (and a mask) as the other flow models run it: the init image's
   *     latents (the posterior's mean) mixed in at the first step run.
   *   - The latents decoded whole by the image VAE's 2-D ViT in its released
@@ -58,6 +62,8 @@ final class MiniMaxH3ImagePipeline(
   override def ownShift: Boolean = true
   override def takesSigmas: Boolean = true
   def takesGuidance: Boolean = false
+  override def samplers: Seq[String] = MiniMaxH3ImagePipeline.Samplers
+  override def defaultSampler: String = MiniMaxH3ImagePipeline.Lcm
 
   // the quantized products' activations pass F16's range
   ops.wideProducts = true
@@ -225,7 +231,7 @@ final class MiniMaxH3ImagePipeline(
       val (prompt, visionRows) = text(request.prompt, pieces)
       held.keep(prompt)
       // the picture's noise, then each reference's, mixed at its level
-      val noise = MiniMaxH3Conditions.patchify(
+      def drawnNoise() = MiniMaxH3Conditions.patchify(
         MiniMaxH3Conditions.channelsLast(
           random.normal(latentHeight * latentWidth * channels),
           1,
@@ -238,6 +244,7 @@ final class MiniMaxH3ImagePipeline(
         latentWidth,
         channels
       )
+      val noise = drawnNoise()
       val references = referenceLatents.map { latents =>
         val (h, w) = (latents.height, latents.width)
         val drawn = MiniMaxH3Conditions.channelsLast(
@@ -350,7 +357,18 @@ final class MiniMaxH3ImagePipeline(
                 )
             )
           ),
-        progress = progress
+        progress = progress,
+        move = Option.when(
+          request.sampler.getOrElse(
+            defaultSampler
+          ) == MiniMaxH3ImagePipeline.Lcm
+        )(
+          FlowSampler.renoising(
+            ops,
+            sigmas,
+            _ => drawnNoise()
+          )
+        )
       )
       inpainting.foreach(_.release())
       val decoded = MiniMaxH3Conditions.unpatchify(
@@ -392,6 +410,14 @@ final class MiniMaxH3ImagePipeline(
 }
 
 object MiniMaxH3ImagePipeline {
+
+  val Euler = "euler"
+
+  /** Re-noising (`FlowSampler.renoising`), a request's without one. */
+  val Lcm = "lcm"
+
+  /** The samplers a request may name. */
+  val Samplers: Seq[String] = Seq(Lcm, Euler)
 
   /** The released checkpoint's limit. */
   val MaximumReferences = 16

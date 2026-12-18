@@ -2008,9 +2008,16 @@ on the old tool.
         levels reads head 0 plus the offsets of the distilled steps it spans,
         weighted by their share (`MiniMaxH3Config.pddWeights`, sd-cpp's
         rule); the six released steps read head 0 and their own.
-      - **Sampling.** Euler down `1, 0.9675, 0.8875, 0.75, 0.5328, 0.2320,
-        0`; another step count takes as many equal parts of that curve,
-        custom sigmas run as given. One pass a step: no CFG, no shift.
+      - **Sampling.** Down `1, 0.9675, 0.8875, 0.75, 0.5328, 0.2320, 0`;
+        another step count takes as many equal parts of that curve, custom
+        sigmas run as given. One pass a step: no CFG, no shift. Two
+        samplers: `lcm`, the default, re-noises — the picture the velocity
+        points at, mixed with fresh noise at the next level
+        (`FlowSampler.renoising`); `euler` is the released pipeline's.
+        Euler at MiniMax's published prompt, seed and size gives their
+        published picture, object for object, so the model runs as theirs;
+        it is also what malforms small faces, teeth and hands at 2048² and
+        hardens every texture. ComfyUI's users found the same.
       - **Layout.** `[text | references | picture]`: each reference one slot
         on the rotary clock after the text, the picture the next; vision
         blocks modulated as image rows, references held at `t = 0.999`.

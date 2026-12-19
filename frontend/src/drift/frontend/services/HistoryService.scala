@@ -52,16 +52,17 @@ object HistoryService {
 }
 
 /** The gallery's read side (`specs/12-gallery.md`): the day index and which
-  * days are loaded so far. A day is loaded on demand — the layout on disk is
-  * the paging — and what a loaded day holds is a view of the generations the
-  * page knows (`GenerationStore`): a generation that completes while the
-  * gallery is open is in its day without the listing being fetched again.
+  * days are loaded so far. A day is loaded on demand — days are the paging —
+  * and what a loaded day holds is a view of the generations the page knows
+  * (`GenerationStore`): a generation that completes while the gallery is open
+  * is in its day without the listing being fetched again.
   */
 class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
     extends ServiceErrors {
   import HistoryService.{Command, Event}
 
   private val daysFn = ApiClient.stream(listHistoryDays)
+  private val configurationsFn = ApiClient.stream(listHistoryConfigurations)
   private val dayFn = ApiClient.stream(listHistoryDay)
   private val dayOfFn = ApiClient.stream(findHistoryGenerationDay)
   private val deleteFn = ApiClient.stream(deleteHistoryGeneration)
@@ -79,6 +80,12 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
 
   /** The index as the backend listed it: every day and how many it holds. */
   private val _days = Var(List.empty[HistoryDay])
+
+  /** The run configurations of everything the gallery holds, by id, as last
+    * listed with the days.
+    */
+  private val _configurations = Var(List.empty[String])
+  val configurations: Signal[List[String]] = _configurations.signal
 
   /** The days whose listing has been read. */
   private val _loadedDays = Var(Set.empty[String])
@@ -160,8 +167,8 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
   /** A generation that has just been recorded: an import, a derived entry, a
     * completion pushed by the socket. Its day shows it at once when it is
     * loaded; a day that is not loaded (or not yet listed) only needs the index
-    * re-read — one directory walk — so that its count is right when it is
-    * opened, whose listing then reads the sidecar like any other.
+    * re-read, so that its count is right when it is opened, whose listing then
+    * holds it like any other.
     */
   private def fold(generation: Generation): Unit = {
     // Never over what is held: the socket's pushes are the store's to take
@@ -178,7 +185,16 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
   val effects: Modifier[HtmlElement] = Seq(
     cmdBus.events
       .collect { case Command.LoadDays => () }
-      .flatMapSwitch(_ => daysFn(()).recoverToTry) --> Observer[
+      .flatMapSwitch(_ => configurationsFn(()).recoverToTry) --> Observer[
+      Try[List[String]]
+    ] {
+      case Success(listing) => _configurations.set(listing)
+      case Failure(err)     =>
+        reportFailure("Listing the gallery's configurations", err)
+    },
+    cmdBus.events
+      .collect { case Command.LoadDays => () }
+      .flatMapSwitch(_ => daysFn(HistoryFilter.none).recoverToTry) --> Observer[
       Try[List[HistoryDay]]
     ] {
       case Success(listing) =>
@@ -187,7 +203,7 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
         _daysLoaded.set(true)
         // The service outlives the page: a day loaded on an earlier visit is
         // shown at once, then refreshed in place — no flash of nothing — and
-        // one that has vanished from disk is dropped.
+        // one that has vanished is dropped.
         _loadedDays.now().foreach { date =>
           if (listing.exists(_.date == date)) push(Command.LoadDay(date))
           else _loadedDays.update(_ - date)
@@ -203,7 +219,7 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
       case Success((date, listing)) =>
         clearError()
         _loadingDays.update(_ - date)
-        // The listing is the day as the disk has it.
+        // The listing is all there is of the day.
         store.settle(
           g =>
             GenerationStore.recorded(g) &&
@@ -261,7 +277,7 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
       case Success((_, generationId, false)) =>
         reportFailure(
           "Deleting the generation",
-          s"nothing on disk belongs to '$generationId'."
+          s"nothing in the gallery belongs to '$generationId'."
         )
       case Failure(err) => reportFailure("Deleting the generation", err)
     },
@@ -312,7 +328,7 @@ class HistoryService(statusSocket: StatusSocketService, store: GenerationStore)
     // whenever any of its generations change.
     statusSocket.generations --> Observer[Map[String, List[Generation]]](
       _.values.flatten
-        // A free-play result has no sidecar and lives under `outputs/scratch/`
+        // A free-play result is not recorded and lives under `outputs/scratch/`
         // (`specs/22-…`): folding it in would invent a day called "scratch".
         // Keeping it clears the flag, and then it folds like any other.
         .filter(GenerationStore.recorded)

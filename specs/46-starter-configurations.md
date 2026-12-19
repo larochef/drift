@@ -10,7 +10,7 @@ missing runtime or download is offered in place of the launch.
 ## What it does
 
 - `backend/resources/reference/run-configurations.json` is seeded into
-  `~/.config/drift/run-configurations/` **once**: unlike architectures and
+  the table `run_configuration` **once**: unlike architectures and
   models, whose reference stays authoritative, a starter is an ordinary
   configuration from the moment it lands — edited, deleted, never rewritten
   or brought back. An id a user configuration already holds is skipped. Ten
@@ -109,7 +109,7 @@ missing runtime or download is offered in place of the launch.
   architecture runs there and the runner is installed, else on the
   architecture's first engine.
 - `StorageService.seedOnce`: writes each reference item absent from
-  `settings/seeded-<entityType>.json`, then records its id there — the records
+  the setting `seeded-run-configurations`, then records its id there — the records
   cannot say it themselves once the user may delete them.
 - `services/LaunchPrerequisites`: configuration id → `Missing(runtime,
   weights)`; `choose` installs and switches, `download` fetches weights. Its

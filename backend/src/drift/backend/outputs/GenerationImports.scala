@@ -16,12 +16,15 @@ import com.typesafe.scalalogging.Logger
   * (`specs/30-gallery-ergonomics-and-image-import.md`). Each becomes an entry
   * of its own — kind "import", completed, one output, no session, no
   * configuration, no request, no project — laid out like a generation:
-  * `<id>-0.<format>` and the `<id>.json` sidecar under today. Post-processing
-  * then takes it like any recorded output, and what it makes chains from it.
+  * `<id>-0.<format>` under today, and a record. Post-processing then takes it
+  * like any recorded output, and what it makes chains from it.
   */
-final class GenerationImports(outputsRoot: Path) {
+final class GenerationImports(
+    outputsRoot: Path,
+    records: GenerationRecords
+) {
   private val logger = Logger[GenerationImports]
-  private val files = GenerationFiles(outputsRoot)
+  private val files = GenerationFiles(outputsRoot, records)
   private val counter = AtomicLong(0)
 
   def importImage(request: ImageImport): Either[String, Generation] =
@@ -99,7 +102,7 @@ final class GenerationImports(outputsRoot: Path) {
       inputSources = List.empty,
       warnings = List.empty
     )
-    files.writeSidecar(generation)
+    files.record(generation)
     logger.info(s"Imported $importedFileName as $id ($date)")
     generation
   }

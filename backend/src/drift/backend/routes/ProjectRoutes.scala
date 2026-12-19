@@ -1,6 +1,6 @@
 package drift.backend.routes
 
-import drift.backend.outputs.GenerationHistory
+import drift.backend.outputs.{GenerationHistory, GenerationRecords}
 import drift.backend.storage.{Collections, StorageService}
 import drift.shared.*
 
@@ -9,6 +9,7 @@ import sttp.tapir.server.ServerEndpoint
 
 def projectEndpoints(
     storage: StorageService,
+    records: GenerationRecords,
     history: GenerationHistory,
     covers: drift.backend.projects.ProjectCovers
 ): List[ServerEndpoint[Any, Identity]] =
@@ -44,31 +45,19 @@ def projectEndpoints(
     saveConversation.serverLogicSuccess[Identity] { (projectId, conversation) =>
       val stored = conversation.copy(projectId = projectId)
       // A project deleted meanwhile keeps no conversation behind.
-      if (storage.exists(Collections.projects, projectId))
-        storage.save(Collections.conversations, projectId, stored)
-      else stored
+      storage.transaction {
+        if (storage.exists(Collections.projects, projectId))
+          storage.save(Collections.conversations, projectId, stored)
+        else stored
+      }
     },
-    // A full walk of the sidecars: the day index is the only index there is,
-    // and today's volumes make that fine (`specs/19-…`).
     listProjectGenerations.serverLogicSuccess[Identity] { projectId =>
-      history.days
-        .flatMap(day => history.day(day.date))
-        .filter(_.projectId.contains(projectId))
-        .sortBy(-_.submittedAt)
+      records.ofProject(projectId).map(_.generation)
     },
     getProjectCover.serverLogic[Identity] { projectId =>
       covers.cover(projectId).toRight(())
     },
-    // The same walk, deleting instead of listing: the day is known here, so
-    // each generation goes through the history's own delete — files, inputs
-    // and sidecar — and the answer names what actually went.
-    deleteProjectGenerations.serverLogicSuccess[Identity] { projectId =>
-      history.days.flatMap { day =>
-        history
-          .day(day.date)
-          .filter(_.projectId.contains(projectId))
-          .filter(generation => history.delete(day.date, generation.id))
-          .map(_.id)
-      }
-    }
+    deleteProjectGenerations.serverLogicSuccess[Identity](
+      history.deleteProject
+    )
   )

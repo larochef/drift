@@ -3,7 +3,6 @@ package drift.backend.outputs
 import drift.protocol.*
 import drift.shared.*
 
-import java.nio.charset.StandardCharsets
 import java.nio.file.*
 import java.time.Instant
 import java.util.Base64
@@ -11,15 +10,17 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scala.util.control.NonFatal
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
 import com.typesafe.scalalogging.Logger
 
 /** Where a generation's files live under the outputs root — its day once kept,
   * `scratch/` while it is free play — and how they get there: the inputs
-  * written beside the outputs, the outputs decoded from the finished job, the
-  * parameter sidecar.
+  * written beside the outputs, the outputs decoded from the finished job, and
+  * the record that puts them in the gallery.
   */
-final private[backend] class GenerationFiles(outputsRoot: Path) {
+final private[backend] class GenerationFiles(
+    outputsRoot: Path,
+    records: GenerationRecords
+) {
   private val logger = Logger[GenerationFiles]
 
   def dateOf(timestampMillis: Long): String =
@@ -87,29 +88,15 @@ final private[backend] class GenerationFiles(outputsRoot: Path) {
       case _ => None
     }
 
-  /** The generation `fileName` is an output of, and which one: its sidecar is
-    * named by the id the file's name starts with.
+  /** The generation a file is an output of, and which one; free play's are in
+    * no record.
     */
-  private def ownerOf(date: String, fileName: String): Option[InputSource] = {
-    val stem = fileName.take(fileName.lastIndexOf('.'))
-    List(stem, stem.take(math.max(stem.lastIndexOf('-'), 0)))
-      .filter(_.nonEmpty)
-      .iterator
-      .map(id => outputsRoot.resolve(date).resolve(s"$id.json"))
-      .filter(Files.isRegularFile(_))
-      .flatMap { sidecar =>
-        try {
-          val generation =
-            readFromArray[Generation](Files.readAllBytes(sidecar))
-          generation.outputs
-            .find(_.fileName == fileName)
-            .map(output =>
-              InputSource("", generation.id, output.index, date, fileName)
-            )
-        } catch { case NonFatal(_) => None }
-      }
-      .nextOption()
-  }
+  private def ownerOf(date: String, fileName: String): Option[InputSource] =
+    records
+      .ofOutput(date, fileName)
+      .map((generation, output) =>
+        InputSource("", generation.id, output.index, date, fileName)
+      )
 
   /** Decodes the base64 payload(s) into files under the generation's directory.
     * Images come one per batch index; a video is a single encoded container.
@@ -162,35 +149,17 @@ final private[backend] class GenerationFiles(outputsRoot: Path) {
     }
   }
 
-  /** The parameter sidecar, `<id>.json` beside the outputs — what "reuse these
-    * parameters" reloads after a restart. Free play writes none.
+  /** Puts a generation in the gallery, under the day it was submitted: what
+    * "reuse these parameters" reads back after a restart. Free play is not
+    * recorded.
     */
-  def writeSidecar(generation: Generation): Unit =
-    writeSidecar(generation, dateOf(generation.submittedAt))
-
-  /** The sidecar under a day that is given: a derived entry is filed beside its
-    * source, under the source's day, not the day it was made (`specs/15`) —
-    * rewriting one must put it back where it was read.
-    */
-  def writeSidecar(generation: Generation, date: String): Unit =
-    if (generation.scratch) ()
-    else
-      try {
-        Files.write(
-          outputsRoot.resolve(date).resolve(s"${generation.id}.json"),
-          writeToString(generation, WriterConfig.withIndentionStep(2))
-            .getBytes(StandardCharsets.UTF_8)
-        )
-      } catch {
-        case NonFatal(err) =>
-          logger.warn(
-            s"Generation ${generation.id}: writing the sidecar failed: ${err.getMessage}"
-          )
-      }
+  def record(generation: Generation): Unit =
+    if (!generation.scratch)
+      records.record(generation, dateOf(generation.submittedAt))
 
   /** The files one generation owns in a directory. The naming scheme is this
-    * class's own and an id is never a prefix of another id's files, the rule
-    * `GenerationHistory.delete` relies on too.
+    * class's own, and an id is never a prefix of another id's files: `g1-5`
+    * matches `g1-5-…` and `g1-5.…`, never `g1-50-…`.
     */
   def filesOwnedBy(directory: Path, generationId: String): List[Path] =
     if (!Files.isDirectory(directory)) List.empty

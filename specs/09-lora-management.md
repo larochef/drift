@@ -70,7 +70,7 @@ sends paths and weights per request.
   one folder. Every sd-cpp launch gets `--lora-model-dir <root>/<architectureId>`,
   so a session sees only its architecture's LoRAs, and a request's `lora[].path`
   is `<sfw|nsfw>/<loraId>/<fileName>`.
-- `Lora` entity at `~/.config/drift/loras/<id>.json`
+- `Lora` entity at the table `lora` (38)
   (`shared/.../Loras.scala`): `architectureId`, `label`, `nsfw`,
   `defaultStrength`, `triggerWords`, `tags`, `description`,
   `files: List[LoraFile(fileName, source, stage, sizeBytes, sha256)]`

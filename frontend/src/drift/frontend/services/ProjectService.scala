@@ -13,11 +13,11 @@ object ProjectService {
     case Update(id: String, project: Project)
 
     /** Deletes the project; `withGenerations` deletes the images it made too —
-      * their files and sidecars, so they leave the gallery as well.
+      * their files, so they leave the gallery as well.
       */
     case Delete(id: String, withGenerations: Boolean)
 
-    /** The project's generations from the sidecars, newest first. */
+    /** The project's recorded generations, newest first. */
     case LoadGenerations(projectId: String)
 
   }
@@ -28,11 +28,10 @@ object ProjectService {
 }
 
 /** Projects and their versions (`specs/19-projects-and-prompt-versions.md`),
-  * plus each project's generations: read from the sidecars once, and from then
-  * on a view of the generations the page knows (`GenerationStore`) — whatever
-  * is tagged with the project is in it. A generation naming a version the
-  * project does not know yet reloads the projects, since the backend appended
-  * that version on submit.
+  * plus each project's generations: listed once, and from then on a view of the
+  * generations the page knows (`GenerationStore`) — whatever is tagged with the
+  * project is in it. A generation naming a version the project does not know
+  * yet reloads the projects, since the backend appended that version on submit.
   */
 class ProjectService(statusSocket: StatusSocketService, store: GenerationStore)
     extends ServiceErrors {
@@ -47,7 +46,7 @@ class ProjectService(statusSocket: StatusSocketService, store: GenerationStore)
 
   private val _projects = Var(List.empty[Project])
 
-  /** The projects whose generations have been read from the sidecars. */
+  /** The projects whose generations have been listed. */
   private val _loadedProjects = Var(Set.empty[String])
 
   val projects: Signal[List[Project]] = _projects.signal
@@ -193,7 +192,7 @@ class ProjectService(statusSocket: StatusSocketService, store: GenerationStore)
         case Success((id, list)) =>
           clearError()
           // The listing is the project as the disk has it; what is still
-          // being made has no sidecar yet, and stays.
+          // being made is not recorded yet, and stays.
           store.settle(
             g => g.projectId.contains(id) && GenerationStore.recorded(g),
             list

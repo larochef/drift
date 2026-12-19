@@ -1,34 +1,46 @@
 # Files and folders
 
-drift keeps no database. Everything is a file you can read, back up or delete.
+Your images, videos and models are plain files. Everything else drift knows is
+in one database file.
+
+## Database — `~/.local/share/drift/drift.db`
+
+A SQLite file: projects and their prompt versions, conversations, what each
+generation was made with, run configurations, models, runtimes, LoRAs,
+upscalers, prompt templates, settings, and your HuggingFace and Civitai tokens.
+Only your user can read it.
+
+**Back it up with your images.** The images alone do not say which project they
+belong to or how they were made. Stop drift and copy
+`~/.local/share/drift/`, or copy the database while drift runs with
+`sqlite3 drift.db "VACUUM INTO 'copy.db'"`. A plain copy of `drift.db` while
+drift runs can miss the latest changes.
+
+When a new drift changes how it stores things, it first copies the database into
+`~/.local/share/drift/backups/`. Those copies are never deleted on your behalf.
+
+### Coming from a drift without a database
+
+Older versions kept one JSON file per entity in `~/.config/drift/` and one
+beside each image. The first start imports them all. The files are only read:
+they stay where they are, and drift no longer uses them.
+
+To see beforehand what would be imported, without starting or changing anything:
+
+```
+./mill backend.run --check-import
+```
+
+It prints numbers only, nothing of what your files hold. A file that cannot be
+imported is kept whole in the table `unimported_file` of the database, with the
+reason, and counted in the log.
+
+Going back to an older drift works, but it only sees what existed at the import.
 
 ## Configuration — `~/.config/drift/`
 
-One JSON file per entity, one folder per entity type:
-
-| Folder | Holds |
-|--------|-------|
-| `architectures/` | Model families (Flux, SDXL, wan, …). Built-in ones are re-seeded from drift's reference data on every start; your own additions stay. |
-| `models/` | Registered models: where a file comes from and which architecture slot it fills. |
-| `run-configurations/` | Architecture + chosen models + parameters, the thing you launch. |
-| `runtimes/` | Installed or adopted sd-cpp and llama.cpp builds. |
-| `loras/`, `upscalers/` | LoRA and upscaler weights you installed, with their metadata. |
-| `projects/` | Projects and their prompt versions. |
-| `conversations/` | One assistant conversation per project. |
-| `settings/` | Default runtime per tool, and other small settings. |
-| `auth-tokens/` | Your HuggingFace and Civitai tokens. |
-| `backups/` | A copy of everything above, taken before drift changes the format of stored entities. Never deleted on your behalf. |
-
-Deleting a file here removes the entity; the weights on disk stay.
-
-`schema.json` beside those folders records which version of the entity format
-your configuration is in. When a new drift expects a newer one, it copies the
-directory into `backups/<timestamp>/` and updates the records in place — on the
-first start after the upgrade, before anything else happens. If that ever fails,
-drift says so in the log and names the backup rather than carrying on with
-half-changed files. Running an *older* drift afterwards logs a loud warning:
-it will not understand fields the newer one added, and saving over a record
-drops them.
+Only what you write by hand: `settings/sessions.json`, the launch limits (see
+[models](models.md)). Anything else there was left by an older drift.
 
 ## Cache — `~/.cache/drift/`
 
@@ -50,12 +62,12 @@ Models downloaded from HuggingFace also use the standard
 
 ## Outputs — `~/.local/share/drift/outputs/`
 
-- `<date>/` — every image or video generated that day, each with a sidecar
-  JSON recording the full request. The gallery is built from these sidecars.
-- `scratch/` — free-play results. No sidecar, cleared on restart unless kept.
+- `<date>/` — every image or video generated that day, and the images it was
+  given. Derived results (upscales, redraws) sit beside their source.
+- `scratch/` — free-play results, cleared on restart unless kept.
 
-Derived results (upscales, redraws) sit beside their source with their own
-sidecar pointing at it.
+Delete a generation from the gallery rather than from this folder: a file
+removed by hand leaves its entry behind.
 
 ## Moving things
 
@@ -67,12 +79,20 @@ Every root is resolved once at startup and logged, from the first variable set:
 | cache (models, loras, upscalers, logs, uploads) | `DRIFT_CACHE_ROOT` | `$XDG_CACHE_HOME/drift` | `~/.cache/drift` |
 | runtimes | `DRIFT_RUNTIMES_ROOT` | under the cache root | `~/.cache/drift/runtimes` |
 | outputs | `DRIFT_OUTPUTS_ROOT` | `$XDG_DATA_HOME/drift/outputs` | `~/.local/share/drift/outputs` |
+| database | `DRIFT_DATABASE` | `$XDG_DATA_HOME/drift/drift.db` | `~/.local/share/drift/drift.db` |
 | HuggingFace hub | | `HF_HUB_CACHE`, else `$HF_HOME/hub` | `~/.cache/huggingface/hub` |
 
 `DRIFT_APP_NAME` (default `drift`) is the folder name under each convention
 root: `DRIFT_APP_NAME=drift-test` gives a second instance its own
-configuration, cache and outputs with one variable. So a systemd user unit, a
+configuration, cache, outputs and database with one variable. So a systemd user unit, a
 container run with your user id, or a test on scratch copies all relocate
 drift with the variables they already set; the other `DRIFT_*` variables pin
 one root at a time.
+
+The database follows the outputs: with `DRIFT_OUTPUTS_ROOT=/data/images` and no
+`DRIFT_DATABASE`, it is `/data/images.db`. With only `DRIFT_CONFIG_DIR` set, it
+is `drift.db` in that folder. So a trial on a copy never writes to your real
+database. In a container, keep the folder of the database on a volume: it is
+beside the outputs, not in them.
+
 `GITHUB_TOKEN`, if set, raises the rate limit when drift lists runtime releases.

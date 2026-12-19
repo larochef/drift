@@ -1,10 +1,13 @@
 package drift.backend.session
 
-import drift.backend.storage.Document
+import drift.backend.storage.Records
 import drift.shared.storedRecord
+
+import java.nio.file.{Files, Path}
 
 import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec
 import com.github.plokhotnyuk.jsoniter_scala.macros.JsonCodecMaker
+import com.typesafe.scalalogging.Logger
 
 /** Launch tunables, read fresh on every launch so a hand-edit of
   * `~/.config/drift/settings/sessions.json` applies without a restart. There is
@@ -33,6 +36,7 @@ case class SessionSettings(
     memoryHeadroomWarningPercent: Int
 )
 object SessionSettings {
+  private val logger = Logger[SessionSettings]
 
   /** What a machine starts with, until `settings/sessions.json` says otherwise.
     */
@@ -45,10 +49,24 @@ object SessionSettings {
     memoryHeadroomWarningPercent = 10
   )
 
-  /** `settings/sessions.json`: there is no page for it, a hand-edit applies at
-    * the next launch.
+  /** `settings/sessions.json` of the configuration directory, the initial
+    * settings without one. There is no page for it: a file edited by hand,
+    * which drift reads and never writes, so it is not in the database.
     */
-  val Stored: Document[SessionSettings] = Document("sessions", initial)
+  def read(configDir: Path): SessionSettings = {
+    val file = configDir.resolve("settings").resolve("sessions.json")
+    if (!Files.isRegularFile(file)) initial
+    else
+      Records
+        .read[SessionSettings](Files.readString(file))
+        .fold(
+          reason => {
+            logger.warn(s"$file is ignored: $reason")
+            initial
+          },
+          identity
+        )
+  }
 
   given JsonValueCodec[SessionSettings] = JsonCodecMaker.make(storedRecord)
 }

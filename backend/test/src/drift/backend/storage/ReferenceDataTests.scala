@@ -3,8 +3,6 @@ package drift.backend.storage
 import drift.protocol.{ImageServerFlags, RunnerModelKinds}
 import drift.shared.*
 
-import java.nio.file.Files
-
 import utest.*
 
 /** The reference data seeds as written: a record the codecs refuse is only
@@ -14,7 +12,7 @@ object ReferenceDataTests extends TestSuite {
 
   val tests = Tests {
     test("every built-in architecture, model and starter is seeded") {
-      val storage = StorageService(Files.createTempDirectory("reference"))
+      val storage = StorageService(TestDatabase.empty())
       storage.init
       val architectures =
         storage.list(Collections.architectures).map(_.id).toSet
@@ -81,7 +79,7 @@ object ReferenceDataTests extends TestSuite {
       assert(broken.isEmpty)
     }
     test("what drift launches its runner with are flags the runner takes") {
-      val storage = StorageService(Files.createTempDirectory("reference"))
+      val storage = StorageService(TestDatabase.empty())
       storage.init
       val models = storage.list(Collections.models)
       // what the runner's rule drops before a launch
@@ -113,7 +111,7 @@ object ReferenceDataTests extends TestSuite {
       assert(refused.distinct.isEmpty)
     }
     test("an architecture the runner is offered for is of a kind it runs") {
-      val storage = StorageService(Files.createTempDirectory("reference"))
+      val storage = StorageService(TestDatabase.empty())
       storage.init
       val unknown = for {
         architecture <- storage.list(Collections.architectures)
@@ -127,7 +125,7 @@ object ReferenceDataTests extends TestSuite {
       assert(unknown.isEmpty)
     }
     test("what the reference data names exists") {
-      val storage = StorageService(Files.createTempDirectory("reference"))
+      val storage = StorageService(TestDatabase.empty())
       storage.init
       val architectures = storage.list(Collections.architectures)
       val families =

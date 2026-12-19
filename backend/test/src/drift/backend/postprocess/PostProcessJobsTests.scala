@@ -1,8 +1,8 @@
 package drift.backend.postprocess
 
 import drift.backend.Background
-import drift.backend.outputs.GenerationHistory
-import drift.backend.storage.StorageService
+import drift.backend.outputs.GenerationRecords
+import drift.backend.storage.{StorageService, TestDatabase}
 import drift.protocol.{JobBar, JobProgress}
 import drift.shared.*
 
@@ -25,12 +25,13 @@ object PostProcessJobsTests extends TestSuite {
 
   private def jobsIn(using Ox): PostProcessJobs = {
     val outputs = Files.createTempDirectory("jobs-outputs")
-    val storage = StorageService(Files.createTempDirectory("jobs-config"))
+    val database = TestDatabase.empty()
+    val storage = StorageService(database)
     storage.init
     PostProcessJobs(
       outputs,
       Files.createTempDirectory("jobs-logs"),
-      GenerationHistory(outputs, _ => ()),
+      GenerationRecords(database),
       storage,
       Background()
     )

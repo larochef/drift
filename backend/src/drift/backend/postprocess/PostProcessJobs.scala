@@ -2,7 +2,7 @@ package drift.backend.postprocess
 
 import drift.backend.Background
 import drift.backend.nativejobs.NativeJobs
-import drift.backend.outputs.GenerationHistory
+import drift.backend.outputs.{GenerationHistory, GenerationRecords}
 import drift.backend.process.ChildProcesses
 import drift.backend.runtime.LaunchRuntime
 import drift.backend.session.{SessionLog, SessionManager}
@@ -19,7 +19,6 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Try
 import scala.util.control.NonFatal
 
-import com.github.plokhotnyuk.jsoniter_scala.core.{writeToString, WriterConfig}
 import com.typesafe.scalalogging.Logger
 import ox.*
 
@@ -101,7 +100,7 @@ private[postprocess] case class PostProcessSource(
 final private[postprocess] class PostProcessJobs(
     outputsRoot: Path,
     logsRoot: Path,
-    history: GenerationHistory,
+    records: GenerationRecords,
     storage: StorageService,
     /** Where each job runs. */
     background: Background
@@ -205,10 +204,7 @@ final private[postprocess] class PostProcessJobs(
       if (!file.startsWith(outputsRoot) || !Files.isRegularFile(file))
         Left(s"'$fileName' is not an output of $date")
       else
-        history
-          .day(date)
-          .flatMap(g => g.outputs.find(_.fileName == fileName).map(g -> _))
-          .headOption match {
+        records.ofOutput(date, fileName) match {
           case None => Left(s"'$fileName' belongs to no recorded generation")
           case Some((_, output))
               if !output.mimeType.startsWith("image/") &&
@@ -622,9 +618,9 @@ final private[postprocess] class PostProcessJobs(
     }
   }
 
-  /** Writes the derived entry's sidecar beside the output and completes the job
-    * with it. The entry keeps the parent's run configuration so the gallery's
-    * filters still find it; it has no session and no request.
+  /** Records the derived entry and completes the job with it. The entry keeps
+    * the parent's run configuration so the gallery's filters still find it; it
+    * has no session and no request.
     */
   def complete(
       job: PostProcessJob,
@@ -661,11 +657,8 @@ final private[postprocess] class PostProcessJobs(
       projectId = src.parent.projectId,
       promptVersionId = src.parent.promptVersionId
     )
-    Files.write(
-      outputsRoot.resolve(src.date).resolve(s"${job.id}.json"),
-      writeToString(generation, WriterConfig.withIndentionStep(2))
-        .getBytes(StandardCharsets.UTF_8)
-    )
+    // With its source, whatever day it is now
+    records.record(generation, src.date)
     update(job.id)(
       _.copy(
         state = PostProcessState.Completed,

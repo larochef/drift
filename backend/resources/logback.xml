@@ -5,6 +5,9 @@
     </encoder>
   </appender>
 
+  <!-- drift says itself what was applied -->
+  <logger name="org.flywaydb" level="WARN" />
+
   <root level="INFO">
     <appender-ref ref="STDOUT" />
   </root>

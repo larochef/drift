@@ -85,7 +85,14 @@ final private[backend] class GenerationMonitor(
           status = GenerationStatus.Completed,
           outputs = outputs
         )
-        files.writeSidecar(entry.generation)
+        try files.record(entry.generation)
+        catch {
+          case NonFatal(err) =>
+            logger.error(
+              s"Generation ${base.id}: its files are kept, but it could not be recorded in the gallery",
+              err
+            )
+        }
         logger.info(
           s"Generation ${base.id}: completed with ${outputs.size} output(s)"
         )

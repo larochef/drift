@@ -8,10 +8,10 @@ import drift.shared.*
 import com.raquo.laminar.api.L.*
 
 /** The gallery as a place to pick inputs from
-  * (`specs/50-inputs-from-the-gallery.md`): everything it holds that matches
-  * its filters, newest first in one grid, over the page that asked. One tile is
-  * picked with a click; a slot that takes several ticks them, in the order they
-  * are to be used.
+  * (`specs/50-inputs-from-the-gallery.md`): what it holds that matches its
+  * filters, newest first in one grid, read a few days at a time, over the page
+  * that asked. One tile is picked with a click; a slot that takes several ticks
+  * them, in the order they are to be used.
   *
   * One picker serves a page: whoever needs an input calls `open` with what the
   * slot takes and what to do with the outputs picked. The page mounts `element`
@@ -30,18 +30,15 @@ class GalleryPicker(
   private val projectsNow = Var(List.empty[Project])
 
   private val filters = GalleryFilterState(projectService)
-  import filters.{
-    configurationFilter,
-    filter,
-    projectFilter,
-    searchVar,
-    showNsfw
-  }
+  import filters.{configurationFilter, projectFilter, searchVar, showNsfw}
 
-  /** The days asked for since the picker opened, each once: a day that fails to
-    * load is not asked for again on every change.
-    */
-  private var readRequested = Set.empty[String]
+  private val days = GalleryDays(
+    historyService,
+    filters,
+    narrowed =
+      request.signal.map(asked => _.copy(media = asked.flatMap(_.media))),
+    active = request.signal.map(_.isDefined).distinct
+  )
 
   /** The outputs ticked, in the order they were. */
   private val ticked = Var(List.empty[Picked])
@@ -53,7 +50,6 @@ class GalleryPicker(
       nsfw = projectsNow.now().exists(p => p.id == project && p.nsfw)
     )
     ticked.set(List.empty)
-    readRequested = Set.empty
     request.set(Some(asked))
     historyService.push(Command.LoadDays)
   }
@@ -142,63 +138,52 @@ class GalleryPicker(
     )
   )
 
-  /** Every output the slot can take among what matches the filters, newest
-    * first across the days: the picker reads the whole gallery, so nothing
-    * hides behind a day to open.
+  /** Every output the slot can take among the generations read that match the
+    * filters, newest first across the days.
     */
   private def tiles(asked: Request): Signal[List[Picked]] =
-    Signal
-      .combine(
-        historyService.days,
-        historyService.generationsByDay,
-        filter,
-        labels
-      )
-      .map { (days, byDay, matches, labels) =>
-        days
-          .flatMap(day => byDay.getOrElse(day.date, List.empty))
-          .filter(matches)
-          .flatMap { generation =>
-            val label =
-              if (generation.runConfigurationId.isEmpty) "Imported"
-              else
-                labels.getOrElse(
-                  generation.runConfigurationId,
-                  generation.runConfigurationId
-                )
-            generation.outputs
-              .filter(output => asked.takes(output))
-              .map(Picked(generation, _, label))
-          }
+    days.generations
+      .combineWith(labels)
+      .map { (generations, labels) =>
+        generations.flatMap { generation =>
+          val label =
+            if (generation.runConfigurationId.isEmpty) "Imported"
+            else
+              labels.getOrElse(
+                generation.runConfigurationId,
+                generation.runConfigurationId
+              )
+          generation.outputs
+            .filter(output => asked.takes(output))
+            .map(Picked(generation, _, label))
+        }
       }
 
-  /** Whether every day has been read. */
+  /** Whether everything asked for has been read. */
   private val read: Signal[Boolean] =
-    historyService.daysLoaded
-      .combineWith(
-        historyService.days,
-        historyService.generationsByDay,
-        historyService.loadingDays
-      )
-      .map((listed, days, byDay, loading) =>
-        listed && loading.isEmpty &&
-          days
-            .forall(day => byDay.contains(day.date) || readRequested(day.date))
-      )
+    days.listed
+      .combineWith(historyService.loadingDays)
+      .map((listed, loading) => listed && loading.isEmpty)
       .distinct
 
   private def grid(asked: Request): HtmlElement = {
     val shown = tiles(asked)
     div(
-      child <-- read.combineWith(shown.map(_.isEmpty).distinct).map {
-        case (false, _)   => p(cls := "text-secondary", "Reading the gallery…")
-        case (true, true) =>
-          p(
-            cls := "text-secondary",
-            s"No ${asked.noun} of the gallery matches the filters."
-          )
-        case _ => emptyNode
-      },
+      child <-- read
+        .combineWith(
+          shown.map(_.isEmpty).distinct,
+          days.unread.map(_.isEmpty).distinct
+        )
+        .map {
+          case (false, _, _) =>
+            p(cls := "text-secondary", "Reading the gallery…")
+          case (true, true, true) =>
+            p(
+              cls := "text-secondary",
+              s"No ${asked.noun} of the gallery matches the filters."
+            )
+          case _ => emptyNode
+        },
       div(
         cls := "gallery-grid",
         children <-- shown.split(_.key) { (_, tile, _) =>
@@ -221,7 +206,8 @@ class GalleryPicker(
               )
           ).element
         }
-      )
+      ),
+      days.more(_ => "Show older ones", GalleryDays.first)
     )
   }
 
@@ -271,31 +257,7 @@ class GalleryPicker(
 
   lazy val element: HtmlElement = div(
     projectService.projects --> projectsNow,
-    // Opened, the picker reads every day: its grid is the whole gallery.
-    historyService.days
-      .combineWith(
-        request.signal.map(_.isDefined),
-        historyService.generationsByDay,
-        historyService.loadingDays
-      ) --> Observer[
-      (
-          List[HistoryDay],
-          Boolean,
-          Map[String, List[Generation]],
-          Set[String]
-      )
-    ] { (days, opened, loaded, loading) =>
-      if (opened)
-        days
-          .map(_.date)
-          .filterNot(date =>
-            loaded.contains(date) || loading(date) || readRequested(date)
-          )
-          .foreach { date =>
-            readRequested += date
-            historyService.push(Command.LoadDay(date))
-          }
-    },
+    days.effects,
     child <-- request.signal.map {
       case Some(asked) => modal(asked)
       case None        => emptyNode
@@ -319,6 +281,11 @@ object GalleryPicker {
   ) {
     private val images = accepted.contains("image/")
     private val videos = accepted.contains("video/")
+
+    /** The one medium it takes, or none when it takes both. */
+    def media: Option[String] =
+      if (images == videos) None
+      else Some(if (images) "image" else "video")
 
     def takes(output: GenerationOutput): Boolean =
       (images && output.mimeType.startsWith("image/")) ||

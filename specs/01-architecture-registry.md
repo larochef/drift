@@ -45,7 +45,7 @@ there). The architecture editor sets it per slot: every runner, or one only.
   neither deleted nor changed (it is rewritten from the reference at every
   start), and an update whose body names another id than its address is
   refused.
-- Storage: `~/.config/drift/architectures/<id>.json`.
+- Storage: the table `architecture` (38).
 - Reference: `backend/resources/reference/architectures.json`, 27 built-ins
   (image: `flux.2-dev`, `flux.2-klein-9B`, `flux.2-klein-4B`, `z-image-turbo`,
   `krea2`, `qwen-image`, `qwen-image-2.1` (tagged edit too — one checkpoint
@@ -68,10 +68,10 @@ there). The architecture editor sets it per slot: every runner, or one only.
   that reads as empty or undecodable seeds **nothing** and retires nothing,
   rather than reading as "no built-ins exist" and deleting them all.
 - It decides who owns an id by reading each stored file's `id` and `builtIn` as
-  raw JSON (`storedOwnership`), never through the entity's codec: the records
+  raw JSON (`storedRecords`), never through the entity's codec: the records
   on disk are the previous build's, and a field added since would make every
   one of them "fail to decode" on the very start that rewrites them — the rule
-  migrations already follow ([`38`](38-entity-migrations.md)).
+  migrations already follow ([`38`](38-database.md)).
 - UI: `frontend/src/drift/frontend/models/architectures/` (`ArchitecturesPage`,
   `ArchitectureCard`, `ArchitectureForm`, `ModelForm`, `LoraSection`).
 - `ArchitectureTags` (shared) holds the suggested vocabulary and `derive`, used

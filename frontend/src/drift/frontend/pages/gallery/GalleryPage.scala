@@ -2,7 +2,7 @@ package drift.frontend.pages.gallery
 
 import drift.frontend.Page
 import drift.frontend.components.{Component, ErrorBanner}
-import drift.frontend.gallery.GenerationDetailHost
+import drift.frontend.gallery.{GalleryDays, GenerationDetailHost}
 import drift.frontend.services.*
 import drift.frontend.services.HistoryService.{Command, Event}
 import drift.frontend.workspace.NewProjectModal
@@ -11,16 +11,16 @@ import drift.shared.*
 import com.raquo.laminar.api.L.*
 
 /** The gallery (`specs/12-gallery.md`): every generation drift ever recorded,
-  * grouped by day, newest first, rebuilt from the sidecars on disk — so it is
-  * complete after a restart and needs no session. Its own sidebar entry since
+  * grouped by day, newest first, from the backend's record — so it is complete
+  * after a restart and needs no session. Its own sidebar entry since
   * 2026-09-10: it is somewhere you go, not a detour off the page that happened
   * to make the images.
   *
   * The page wires the pieces beside it: the labels (`GalleryLabels`), the
   * filters (`GalleryFilters`) and their toolbar (`GalleryToolbar`), the bulk
   * selection (`GallerySelection`), the imports (`GalleryImport`) and each day's
-  * group (`GalleryDaySection`); what stays here is which days are read, and the
-  * detail view.
+  * group (`GalleryDaySection`); what stays here is the detail view. Which days
+  * are shown and read is `GalleryDays`.
   */
 class GalleryPage(
     historyService: HistoryService,
@@ -45,7 +45,6 @@ class GalleryPage(
     * and a socket update cannot show a stale copy.
     */
   private val openDetail = Var(Option.empty[GenerationDetailHost.Open])
-  private val initialLoadRequested = Var(false)
 
   /** Starting a project from the gallery's invitations: the projects page's own
     * modal, opening the new workspace.
@@ -58,10 +57,7 @@ class GalleryPage(
   private val filters = GalleryFilters(historyService, projectService, labels)
   private val importer = GalleryImport(historyService)
 
-  /** The days a filter has asked for, each once: a day that fails to load is
-    * not asked for again on every change, and its own button remains.
-    */
-  private var readRequested = Set.empty[String]
+  private val days = GalleryDays(historyService, filters)
 
   /** Everything the loaded days hold — the pool the detail resolves lineage in
     * and the bulk delete reads its dates from.
@@ -74,18 +70,6 @@ class GalleryPage(
 
   private val toolbar =
     GalleryToolbar(filters, projectService.projects, selection, importer)
-
-  /** The newest days, until two dozen generations are covered — enough to fill
-    * the screen without reading a month of sidecars up front.
-    */
-  private def initialDays(days: List[HistoryDay]): List[String] =
-    days
-      .foldLeft((List.empty[String], 0)) { case ((chosen, total), day) =>
-        if (chosen.isEmpty || total < 24)
-          (chosen :+ day.date, total + day.count)
-        else (chosen, total)
-      }
-      ._1
 
   lazy val element: HtmlElement = div(
     cls := "content",
@@ -122,19 +106,7 @@ class GalleryPage(
     postProcessService.completions --> Observer[Generation](
       historyService.adopt
     ),
-    // Days already loaded on an earlier visit are refreshed by the service
-    // itself; only the rest of the initial set is requested here.
-    historyService.days.changes
-      .withCurrentValueOf(historyService.generationsByDay) --> Observer[
-      (List[HistoryDay], Map[String, List[Generation]])
-    ] { (days, loaded) =>
-      if (!initialLoadRequested.now()) {
-        initialLoadRequested.set(true)
-        initialDays(days)
-          .filterNot(loaded.contains)
-          .foreach(date => historyService.push(Command.LoadDay(date)))
-      }
-    },
+    days.effects,
     // A gone generation cannot stay ticked; the detail's own closing is the
     // host's job.
     historyService.events --> Observer[Event] {
@@ -207,31 +179,7 @@ class GalleryPage(
           )
         case _ => emptyNode
       },
-    // Under a filter every day is read, so each can be judged.
-    filters.filtering.combineWith(
-      historyService.days,
-      historyService.generationsByDay,
-      historyService.loadingDays
-    ) --> Observer[
-      (
-          Boolean,
-          List[HistoryDay],
-          Map[String, List[Generation]],
-          Set[String]
-      )
-    ] { (filtering, days, byDay, loading) =>
-      if (filtering)
-        days
-          .map(_.date)
-          .filterNot(date =>
-            byDay.contains(date) || loading(date) || readRequested(date)
-          )
-          .foreach { date =>
-            readRequested += date
-            historyService.push(Command.LoadDay(date))
-          }
-    },
-    children <-- historyService.days.split(_.date)((date, _, daySignal) =>
+    children <-- days.days.split(_.date)((date, _, daySignal) =>
       GalleryDaySection(
         date,
         daySignal,
@@ -244,34 +192,25 @@ class GalleryPage(
     ),
     child <-- Signal
       .combine(
-        filters.filtering,
-        filters.filter,
-        historyService.days,
-        historyService.generationsByDay,
-        historyService.loadingDays
+        days.listed,
+        historyService.days.map(_.isEmpty),
+        days.unread.map(_.isEmpty),
+        historyService.loadingDays.map(_.isEmpty),
+        days.generations.map(_.isEmpty)
       )
-      .map { (filtering, matches, days, byDay, loading) =>
-        if (!filtering || days.isEmpty) emptyNode
-        else if (loading.nonEmpty)
+      .distinct
+      .map {
+        case (_, true, _, _, _)  => emptyNode
+        case (false, _, _, _, _) =>
           p(cls := "text-secondary", "Reading the gallery…")
-        else if (byDay.values.exists(_.exists(matches))) emptyNode
-        else p(cls := "text-secondary", "No generation matches the filters.")
+        case (_, _, true, true, true) =>
+          p(cls := "text-secondary", "No generation matches the filters.")
+        case _ => emptyNode
       },
-    child <-- historyService.days
-      .combineWith(historyService.generationsByDay)
-      .map { (days, byDay) =>
-        val unloaded = days.map(_.date).filterNot(byDay.contains)
-        if (unloaded.isEmpty) emptyNode
-        else
-          button(
-            cls := "button mt-4",
-            s"Show all remaining days (${unloaded.size})",
-            onClick --> (_ =>
-              unloaded
-                .foreach(date => historyService.push(Command.LoadDay(date)))
-            )
-          )
-      },
+    days.more(
+      left => s"Show all remaining days (${left.size})",
+      identity
+    ),
     GenerationDetailHost(
       openDetail,
       loaded,

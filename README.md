@@ -83,7 +83,8 @@ build.mill   Mill build definition
 
 - **Scala 3**, built with **Mill**
 - **Tapir** — HTTP API definitions shared between frontend and backend
-- **jsoniter-scala** — JSON codecs, on the wire and on disk
+- **jsoniter-scala** — JSON codecs, on the wire and in the database
+- **SQLite** and **Flyway** — the embedded database and its schema
 - **Netty** (tapir's synchronous server) with **Ox** for structured concurrency
 - **Laminar** and **frontroute** — the Scala.js frontend
 - **Vite** — frontend bundler

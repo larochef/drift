@@ -13,10 +13,9 @@ above them suggests starting one, with the same button.
   sit side by side with a "▦ 2/4" badge.
 - Filters: project, **Show NSFW projects** (off by default), run configuration,
   images or videos, and a search over prompts. With nothing filtered, older
-  days load with **Show n generations** or **Show all remaining days**. As
-  soon as a filter may hide something — hidden NSFW projects count — the
-  whole gallery is read and a day shows only for what it has that matches,
-  with that count; a day with nothing to show does not appear.
+  days load with **Show n generations** or **Show all remaining days**. With a
+  filter — hidden NSFW projects count — only the days holding something that
+  matches are there, each with how many, and they load the same way.
 - A generation completing anywhere appears here by itself.
 - **☑ Select** switches the grid to selection mode: tick tiles, or a whole day
   from its heading, and delete them behind one confirmation. Deleting removes

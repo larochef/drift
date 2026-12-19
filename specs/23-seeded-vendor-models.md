@@ -17,7 +17,7 @@ slot of every built-in architecture of both tools.
 ## What it does
 
 - `backend/resources/reference/models.json` is seeded into
-  `~/.config/drift/models/` with `builtIn: true`: protected from deletion,
+  the table `model` with `builtIn: true`: protected from deletion,
   rewritten from the reference, removed when the reference drops them. Every
   start compares, never blindly rewrites: a model whose stored bytes already
   match the reference is left alone ([`01`](01-architecture-registry.md)), so

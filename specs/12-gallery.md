@@ -4,9 +4,8 @@
 **Depends on:** 08, 11
 
 Everything drift ever made, browsable after the fact, with "reuse these
-parameters". The sidecars 08 writes beside each output are the durable record;
-the gallery rebuilds from them, so nothing depends on a session or on drift's
-in-memory state.
+parameters". What 08 records in the database (38) with each output is what the
+gallery shows, so nothing depends on a session or on drift's in-memory state.
 
 ## What it does
 
@@ -19,8 +18,9 @@ in-memory state.
 - Paging: the newest days load until about two dozen generations are on
   screen; older days show a "Show n generations" button plus "Show all
   remaining days". Under a filter — any of them, or NSFW projects kept out
-  while some exist — every day is loaded (`GalleryPage.filtering`), and a day
-  appears only with what matches, counted; one with nothing does not appear.
+  while some exist — the backend names the days holding something that matches
+  and how many, and those load the same way (`gallery/GalleryDays`, which the
+  picker of 50 uses too).
 - A generation completing while the gallery is open appears by itself, folded
   in from the status socket's `generations` topic.
 - Videos play in two places only: the detail's player and the latest
@@ -40,7 +40,7 @@ in-memory state.
   and sigmas stay the target's own, as its LoRAs do — they belong to the
   model, not the task. When nothing is
   live a picker launches any other configuration with the task.
-- Delete removes outputs, externalized inputs and the sidecar after a
+- Delete removes outputs, externalized inputs and the record after a
   confirmation. A **Select** toggle puts the grid in selection mode: cards
   tick instead of opening, each day heading offers "select all", and one
   confirmation deletes the ticked set.
@@ -128,15 +128,18 @@ in-memory state.
 
 ## Shape
 
-- Endpoints (`shared/.../History.scala`): `GET /api/history` (days with a
-  sidecar count), `GET /api/history/{date}` (one day's generations),
-  `GET /api/history/generation/{id}` (the day holding one generation — one
-  existence check per date directory, since the sidecar is named after it),
+- Endpoints (`shared/.../History.scala`): `GET /api/history` (the days and
+  how many entries each holds; `configuration`, `kind`, `media`, `search`,
+  `project` and `hideNsfw` count only what matches, `HistoryFilter`),
+  `GET /api/history/configurations` (the run configurations entries were made
+  with), `GET /api/history/{date}` (one day's generations),
+  `GET /api/history/generation/{id}` (the day holding one generation),
   `DELETE /api/history/{date}/{id}` (every file named `<id>-*` or `<id>.*`,
   then the day directory once empty). Ids are `g<millis>-<n>`, so one id is
   never a prefix of another's files.
-- Backend `outputs/GenerationHistory` walks the outputs root; undecodable
-  sidecars are logged and skipped. Failed generations write no sidecar, so
+- Backend `outputs/GenerationRecords` queries the table `generation`;
+  undecodable records are logged and skipped, and `outputs/GenerationHistory`
+  deletes. Failed generations are not recorded, so
   history is implicitly "things that produced an output".
 - Frontend `services/HistoryService` (day index + loaded days, outlives the
   page), `pages/gallery/`: `GalleryPage`, `GenerationCard`,
@@ -171,5 +174,6 @@ in-memory state.
 - Laminar/Bulma traps: `emptyNode.asInstanceOf[HtmlElement]` throws (it is a
   `CommentNode`); `.card:not(:last-child)` margin breaks a stretched grid row;
   Bulma's table paints its own background under the theme's text.
-- `DRIFT_CONFIG_DIR` and `DRIFT_OUTPUTS_ROOT` let a test run work on scratch
-  copies so delete and launch never touch the real files.
+- `DRIFT_APP_NAME` lets a test run work on scratch copies so delete and launch
+  never touch the real files. The database goes with `DRIFT_OUTPUTS_ROOT`, else
+  with `DRIFT_CONFIG_DIR`, when one is set (38).

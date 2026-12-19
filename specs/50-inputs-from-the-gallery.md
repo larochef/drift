@@ -16,7 +16,7 @@ disk, and a picture already on the page goes to the assistant in one click.
 - **From the gallery.** Every input slot of the generation form, and the
   assistant's composer, offers **From the gallery** beside **Browse**. It
   opens a picker over the page: everything the gallery holds that matches,
-  in one grid, newest first — no days to open — with the
+  in one grid, newest first, a few days at a time, with the
   gallery's filters — project, configuration, kind (image or video), NSFW —
   and a search on the prompt. In a project it opens on that project's
   results; the filter can be cleared.
@@ -58,12 +58,11 @@ disk, and a picture already on the page goes to the assistant in one click.
   whose file is gone refuses the submission.
 - `Generation.inputSources: List[InputSource]` — slot (the names the
   persisted inputs carry: `init`, `ref0`, `reference1`, `control`…),
-  generation id, output index, date and file name. Sidecars are not a
-  migrated collection: one written before has no such field and reads as an
-  empty list.
+  generation id, output index, date and file name. A generation
+  recorded before has no such field and reads as an empty list.
 - `gallery/GalleryPicker`: a `BrowserModal` with one grid of
   `GenerationCard` tiles, one per output the slot takes; opening it reads
-  every day of the history. `GalleryFilter` holds the filter rules, for the picker
+  the history a few days at a time (12). `GalleryFilter` holds the filter rules, for the picker
   and `GalleryPage`. `WorkspaceBody` hosts one picker for its generation
   panel and its chat, opened on the project in a workspace.
 - `generate/MediaPickers`: `InputTools` carries the two things a slot

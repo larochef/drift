@@ -19,8 +19,8 @@ What it is for:
   runtimes are separate things, so the same checkpoint runs on ROCm, Vulkan
   or CPU with the right flags without editing anything by hand.
 
-No database: everything is JSON files and folders under your home directory,
-see [Files and folders](files-and-folders.md).
+Images, videos and models are plain files under your home directory, and the rest
+is one database file, see [Files and folders](files-and-folders.md).
 
 ## Pages
 

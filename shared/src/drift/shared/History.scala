@@ -6,14 +6,12 @@ import sttp.tapir.*
 import sttp.tapir.generic.auto.*
 import sttp.tapir.json.jsoniter.*
 
-/** The gallery's read side over the generation sidecars
-  * (`specs/12-gallery.md`). The `outputs/<date>/` layout is the index: history
-  * is paged by date directory, newest first, and the frontend loads one day at
+/** The gallery's read side (`specs/12-gallery.md`): history is paged by the day
+  * generations are filed under, newest first, and the frontend loads one day at
   * a time.
   */
 
-/** One date directory under the outputs root and how many sidecars it holds.
-  */
+/** A day, and how many generations are filed under it. */
 case class HistoryDay(date: String, count: Int)
 object HistoryDay {
   given Schema[HistoryDay] = Schema.derived
@@ -21,11 +19,48 @@ object HistoryDay {
   given JsonValueCodec[Option[HistoryDay]] = JsonCodecMaker.make
 }
 
-/** Every day that has recorded generations, newest first. */
-val listHistoryDays: PublicEndpoint[Unit, Unit, List[HistoryDay], Any] =
-  base.get.in("history").out(jsonBody[List[HistoryDay]])
+/** Which generations a listing of days counts; a filter left out keeps
+  * everything.
+  */
+case class HistoryFilter(
+    configuration: Option[String],
+    /** "vid_gen" for videos, anything else for images, derived ones too. */
+    kind: Option[String],
+    /** "image" or "video": what one of its outputs is. */
+    media: Option[String],
+    /** Text of the prompt, whatever its case. */
+    search: Option[String],
+    project: Option[String],
+    /** Leaves out the projects flagged NSFW. */
+    hideNsfw: Boolean
+) derives CanEqual
+object HistoryFilter {
+  val none: HistoryFilter = HistoryFilter(None, None, None, None, None, false)
+}
 
-/** One day's recorded generations, newest first. A sidecar that no longer
+/** Every day holding a generation the filter keeps, newest first, with how many
+  * it keeps there.
+  */
+val listHistoryDays
+    : PublicEndpoint[HistoryFilter, Unit, List[HistoryDay], Any] =
+  base.get
+    .in("history")
+    .in(
+      query[Option[String]]("configuration")
+        .and(query[Option[String]]("kind"))
+        .and(query[Option[String]]("media"))
+        .and(query[Option[String]]("search"))
+        .and(query[Option[String]]("project"))
+        .and(query[Boolean]("hideNsfw").default(false))
+        .mapTo[HistoryFilter]
+    )
+    .out(jsonBody[List[HistoryDay]])
+
+/** The run configurations generations of the gallery were made with, by id. */
+val listHistoryConfigurations: PublicEndpoint[Unit, Unit, List[String], Any] =
+  base.get.in("history" / "configurations").out(jsonBody[List[String]])
+
+/** One day's recorded generations, newest first. A record that no longer
   * decodes is skipped (and logged) rather than failing the day.
   */
 val listHistoryDay: PublicEndpoint[String, Unit, List[Generation], Any] =
@@ -45,7 +80,7 @@ val findHistoryGenerationDay
     .out(jsonBody[Option[HistoryDay]])
 
 /** Deletes one generation: its output files, its persisted input images and its
-  * sidecar. Answers false when nothing by that id exists under that day.
+  * record. Answers false when nothing by that id exists under that day.
   */
 val deleteHistoryGeneration
     : PublicEndpoint[(String, String), Unit, Boolean, Any] =

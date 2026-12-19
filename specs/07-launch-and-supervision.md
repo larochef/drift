@@ -39,7 +39,7 @@ life: spawn, readiness, crash detection, stop, and cleanup when drift exits.
   monitor fork, reaping), `SessionOutput` + `SessionLog` (the log reader
   and ring buffer, see 13), `JobServers` (a server started for one
   post-process job, not a session, see 26), `SessionSettings`.
-- Settings file `~/.config/drift/settings/sessions.json`:
+- Settings file `~/.config/drift/settings/sessions.json`, written by hand:
   `maximumConcurrentSessions` 1, `maximumConcurrentAssistantSessions` 1,
   `portRangeStart` 7860, `portRangeEnd` 7899, `readinessTimeoutMinutes` 15,
   `memoryHeadroomWarningPercent` 10. Read on every launch; no UI.

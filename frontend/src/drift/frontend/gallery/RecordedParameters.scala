@@ -5,8 +5,8 @@ import drift.shared.*
 import scala.scalajs.js
 
 /** Turns a recorded generation into rows the detail view lists — every
-  * parameter the sidecar carries, in words, so a result can be read back
-  * without knowing the native field names. Pure functions, no DOM.
+  * parameter its record carries, in words, so a result can be read back without
+  * knowing the native field names. Pure functions, no DOM.
   */
 object RecordedParameters {
 

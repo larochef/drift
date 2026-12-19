@@ -17,7 +17,7 @@ promotes a result that turns out to matter.
   result with its duration and a Keep row; nothing lands in the gallery, before
   or after a restart. The panel says "Free play — nothing here is saved".
 - **Keep into** "the gallery only" or an existing project: the files move into
-  the day's outputs, a sidecar is written, and with a project the recipe
+  the day's outputs, it is recorded, and with a project the recipe
   becomes a version of it exactly as a submission would (19). A kept video is
   a plain gallery entry.
 - Scratch outputs are swept when the session stops, at startup, and by
@@ -29,7 +29,7 @@ promotes a result that turns out to matter.
 ## Shape
 
 - `Generation.scratch: Boolean`; outputs under `outputs/scratch/`, no
-  sidecar, externalized inputs beside them.
+  record, externalized inputs beside them.
 - `scratch` rides as a query parameter beside the body on both
   `submitImageGeneration` and `submitVideoGeneration`, not inside
   `SubmitContext` ("do not keep this" is not a project fact, and video takes

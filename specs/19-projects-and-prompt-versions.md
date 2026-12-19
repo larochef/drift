@@ -87,7 +87,7 @@ them.
   then "✓ Moved to X, with n made from it" or "✗ Not moved". The ticks go once
   the move is done.
   `POST /api/history/moves` (`GenerationMoves`) rewrites the
-  sidecars only — the files stay under their day. What was derived from a
+  records only — the files stay under their day. What was derived from a
   moved entry (upscales, redraws, edits, and theirs) follows it. A generation
   with a recipe joins the target's version already holding that recipe on its
   configuration, else appends one (`ProjectManager.adopt`); an import, or a
@@ -102,11 +102,11 @@ them.
   `PromptVersion(id, number, note, parentId, origin: Manual | Assistant,
   createdAt, runConfigurationId, kind: "img_gen" | "vid_gen",
   imageParameters | videoParameters)`; `ProjectCover(date, fileName,
-  mimeType)`. Snake case like the sidecars. Version ids are
+  mimeType)`. Snake case like a generation. Version ids are
   `<projectId>-v<n>`.
-- One document per project in `~/.config/drift/projects/`.
-- `Generation.projectId` / `promptVersionId` in the sidecars; derived
-  entries inherit. A project's generations are a filter over history;
+- A row per project in `project`, and one per version in `prompt_version` (38).
+- `Generation.projectId` / `promptVersionId` in its record; derived
+  entries inherit. A project's generations are a query on an index;
   deleting a project keeps its images unless the sweep is asked for.
 - Endpoints under `/api/projects`: list, get, create, update (`mergeUpdate`:
   the stored `versions` and `lastUsedAt` are kept, never taken from the
@@ -118,8 +118,8 @@ them.
   the recorded request (`sameRecipe` blanks seed and inputs, `describeChange`
   diffs fields by name). A vanished project refuses the generation before it
   reaches sd-server.
-- `backend/projects/ProjectCovers` walks the outputs once for all projects,
-  newest day first, memoised against the newest day directory; a chosen cover
+- `backend/projects/ProjectCovers` asks the database for the newest output of the project's
+  kind, and holds its thumbnail until the cover is another file; a chosen cover
   is used while its file exists and is of the project's kind.
 - Frontend: `pages/projects/{ProjectsPage, ProjectWorkspacePage,
   WorkspaceHeader, VersionHistory, WorkspaceSessions}`,

@@ -2,7 +2,7 @@ package drift.backend.session
 
 import drift.backend.cache.ModelCache
 import drift.backend.runtime.LaunchRuntime
-import drift.backend.storage.{Collections, StorageService}
+import drift.backend.storage.{Collections, StorageService, TestDatabase}
 import drift.shared.*
 
 import java.nio.file.{Files, Paths}
@@ -16,7 +16,7 @@ import utest.*
 object LaunchArgumentsTests extends TestSuite {
 
   private def fresh() = {
-    val storage = StorageService(Files.createTempDirectory("launch-config"))
+    val storage = StorageService(TestDatabase.empty())
     storage.init
     val cache = ModelCache(
       Files.createTempDirectory("launch-cache"),

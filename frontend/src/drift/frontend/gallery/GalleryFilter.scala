@@ -5,6 +5,8 @@ import drift.shared.*
 /** Which generations a set of filters keeps — the gallery's rules, shared with
   * the picker that offers its entries as inputs
   * (`specs/50-inputs-from-the-gallery.md`). An empty filter keeps everything.
+  * The backend applies the same rules to find the days worth reading
+  * (`HistoryFilter`).
   */
 object GalleryFilter {
 

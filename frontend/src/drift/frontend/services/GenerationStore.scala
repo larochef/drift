@@ -71,7 +71,7 @@ class GenerationStore(statusSocket: StatusSocketService) {
 object GenerationStore {
 
   /** Whether a generation is in the gallery: completed, with what it made, and
-    * kept — a free-play result has no sidecar and lives under
+    * kept — a free-play result is not recorded and lives under
     * `outputs/scratch/` until it is.
     */
   def recorded(generation: Generation): Boolean =

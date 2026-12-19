@@ -40,6 +40,8 @@ final class SessionManager(
     storage: StorageService,
     modelCache: ModelCache,
     runtimeManager: RuntimeManager,
+    /** The launch settings as they are now: the user edits their file. */
+    readSettings: () => SessionSettings,
     val logsRoot: Path,
     /** The LoRA root; each launch is given its architecture's folder in it as
       * `--lora-model-dir` (`specs/09-lora-management.md`).
@@ -119,7 +121,7 @@ final class SessionManager(
       .sortBy(_.startedAt)
 
   def settings: SessionSettings =
-    storage.read(SessionSettings.Stored)
+    readSettings()
 
   // ------------------------------------------------------------------- launch
 
@@ -219,7 +221,7 @@ final class SessionManager(
             runConfigurationId,
             tool,
             s"'${running.head.runConfigurationId}' is already running and these models fill memory — " +
-              s"stop it first, or raise $capName in settings/sessions.json"
+              s"stop it first, or raise $capName in settings/sessions.json of the configuration folder"
           )
 
         val problems = arguments.blockers(configuration)

@@ -115,7 +115,7 @@ drift offers, one click to install.
 - `GET /api/loras/catalog` → `List[Lora]`, read from
   `backend/resources/reference/loras.json` by `StorageService.loraCatalog`
   once at start, like the runtime rules; nothing is seeded into
-  `~/.config/drift/loras/`.
+  the database (38).
 - `components/InstalledLoras.scala` matches an architecture's installed LoRAs
   against what a browser row shows (`fromCivitaiModel`, `fromCivitaiVersion`,
   `fromHuggingFace`, `fromModelScope`, each answering the LoRA's label) and

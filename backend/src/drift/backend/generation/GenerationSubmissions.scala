@@ -13,7 +13,7 @@ import com.typesafe.scalalogging.Logger
 
 /** Submits a generation to its session's sd-server. A negative seed never
   * reaches sd-server: drift draws one here, so the forwarded request and the
-  * sidecar always carry the seed actually used (the UI draws its own before
+  * record always carry the seed actually used (the UI draws its own before
   * submitting; this covers direct API callers). sd-server at the commit in use
   * answered a -1 with its default 42, every time — not random.
   *
@@ -21,8 +21,8 @@ import com.typesafe.scalalogging.Logger
   * images prepared for the session's build (`ReferenceImages`); the *recorded*
   * parameters carry URLs of the inputs persisted beside the outputs instead,
   * the references as they were given — a poll of the generation list must not
-  * ship megabytes of base64 every second, and neither should the sidecar. Nor
-  * do they carry `preview`, which says how this one run is watched.
+  * ship megabytes of base64 every second, and neither should the record. Nor do
+  * they carry `preview`, which says how this one run is watched.
   */
 final private[backend] class GenerationSubmissions(
     registry: GenerationRegistry,
@@ -250,7 +250,7 @@ final private[backend] class GenerationSubmissions(
       case Right((session, port)) =>
         val untagged = blank(session.runConfigurationId)
         // Inside a project the recorded request decides the version — the same
-        // request the sidecar stores — before anything reaches sd-server.
+        // request the record stores — before anything reaches sd-server.
         projectManager.versionFor(context, untagged) match {
           case Left(reason) =>
             record(

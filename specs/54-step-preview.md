@@ -133,7 +133,7 @@ instead of the last.
   (`ImageGenerationParameters.preview`, `VideoGenerationParameters.preview`).
   `GenerationSubmissions` forwards it as it came and takes it off what the
   generation records. The choice is `GenerationPreferences.stepPreview`,
-  stored by the backend (`settings/generation-preferences.json`,
+  stored by the backend (the setting `generation-preferences`,
   `GET`/`PUT /api/generation-preferences`), shown until one is stored.
 - **The backend.** `GenerationMonitor` keeps a poll's `preview` on the
   generation's entry (`GenerationEntry.preview`, a `StepPreview`: the pass
@@ -142,7 +142,7 @@ instead of the last.
   every entry's, by generation id.
 - **The status socket** (11) has a topic for them, `StatusUpdate.previews`:
   a snapshot of the map, sent when it changes, so once a step. It is not a
-  field of `Generation` (stored in the sidecar, and resent with the
+  field of `Generation` (stored with it, and resent with the
   session's whole list) nor of `Session` (resent with each progress
   redraw).
 - **The page.** `GenerationService.previews` mirrors the topic;

@@ -3,7 +3,7 @@ package drift.backend.postprocess
 import drift.backend.Background
 import drift.backend.assistant.AssistantProxy
 import drift.backend.lora.LoraManager
-import drift.backend.outputs.GenerationHistory
+import drift.backend.outputs.GenerationRecords
 import drift.backend.runtime.RuntimeManager
 import drift.backend.session.SessionManager
 import drift.backend.storage.StorageService
@@ -15,9 +15,8 @@ import java.nio.file.Path
 /** Post-hoc processing of gallery images (`specs/15-post-hoc-resize.md`,
   * `specs/26-tiled-pid.md`, `specs/27-redraw.md`, `specs/39-seamless-edit.md`).
   * Every job writes a *derived* gallery entry beside its source: a new output
-  * file and sidecar in the source's date directory, the sidecar carrying a
-  * [[Derivation]] naming the parent and the operation. The source is never
-  * touched.
+  * file in the source's date directory, and a record carrying a [[Derivation]]
+  * naming the parent and the operation. The source is never touched.
   *
   * The kinds live beside this file — `EsrganUpscale`, and `PidUpscale`,
   * `Redraw` and `Edit` through `TiledJobs` — on what every job shares,
@@ -28,7 +27,7 @@ final class PostProcessManager(
     storage: StorageService,
     outputsRoot: Path,
     logsRoot: Path,
-    history: GenerationHistory,
+    records: GenerationRecords,
     upscalerManager: UpscalerManager,
     loraManager: LoraManager,
     runtimeManager: RuntimeManager,
@@ -39,7 +38,7 @@ final class PostProcessManager(
     background: Background
 ) {
   private val jobs =
-    PostProcessJobs(outputsRoot, logsRoot, history, storage, background)
+    PostProcessJobs(outputsRoot, logsRoot, records, storage, background)
   jobs.loadPaused()
   private val tiles =
     TiledJobs(jobs, runtimeManager, sessionManager, loraManager)

@@ -41,7 +41,11 @@ def endpointsFor[T](
   updateEp
     .errorOut(statusCode(StatusCode.BadRequest).and(stringBody))
     .serverLogic[Identity] { (id, v) =>
-      updated(storage, collection, extractId, builtIn, mergeUpdate)(id, v)
+      // What it reads is what it writes over: a version a generation appends
+      // meanwhile is not lost
+      storage.transaction(
+        updated(storage, collection, extractId, builtIn, mergeUpdate)(id, v)
+      )
     },
   deleteEp.serverLogicSuccess[Identity] { id =>
     storage.get(collection, id) match {
@@ -50,8 +54,8 @@ def endpointsFor[T](
         if (deleted) onDeleted(e)
         deleted
       case Some(_) => false
-      // Missing, or on disk but unreadable: there is no `builtIn` flag left to
-      // honour, so let the file go instead of failing forever. `delete` still
+      // Missing, or stored but unreadable: there is no `builtIn` flag left to
+      // honour, so let the record go instead of failing forever. `delete` still
       // reports false when there was nothing there.
       case None => storage.delete(collection, id)
     }
@@ -60,10 +64,10 @@ def endpointsFor[T](
 
 /** What an update stores, or why it is refused: an entity is filed under its
   * own id, so a body naming another id than the address it is sent to would
-  * leave a file whose name and content disagree. A built-in is answered as it
+  * leave a record whose id and content disagree. A built-in is answered as it
   * is stored.
   *
-  * The update is gated on the file existing rather than on it decoding: an
+  * The update is gated on the record existing rather than on it decoding: an
   * entity whose JSON went stale or got corrupted would otherwise reject every
   * save for good, and the client only sees a 200 with a `null` body.
   */
@@ -76,7 +80,7 @@ private[routes] def updated[T](
 )(id: String, incoming: T): Either[String, Option[T]] =
   if (extractId(incoming) != id)
     Left(
-      s"An update sent to '$id' in ${collection.name} carries the id " +
+      s"An update sent to '$id' in ${collection.table} carries the id " +
         s"'${extractId(incoming)}': an entity cannot change its id."
     )
   else if (storage.exists(collection, id))

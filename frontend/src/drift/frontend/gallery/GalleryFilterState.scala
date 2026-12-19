@@ -6,8 +6,8 @@ import drift.shared.*
 import com.raquo.laminar.api.L.*
 
 /** What a view of the gallery is filtered by — the page's toolbar, the picker's
-  * — and what follows from it: which generations are kept, and whether anything
-  * may be hidden.
+  * — and what follows from it: which generations are kept, and what to ask the
+  * backend for.
   */
 class GalleryFilterState(projectService: ProjectService) {
 
@@ -51,12 +51,11 @@ class GalleryFilterState(projectService: ProjectService) {
       )
     )
 
-  /** Whether a filter may be hiding something: then a day cannot be judged by
-    * its count, so every day is loaded and shown only for what it has that
-    * matches — a day left with nothing does not appear at all. NSFW projects
-    * kept out count as a filter.
+  /** The same filters as the backend takes them, to say which days hold
+    * something they keep. NSFW projects kept out count as a filter only when
+    * there are some.
     */
-  val filtering: Signal[Boolean] = Signal
+  val asked: Signal[HistoryFilter] = Signal
     .combine(
       configurationFilter.signal,
       kindFilter.signal,
@@ -66,8 +65,14 @@ class GalleryFilterState(projectService: ProjectService) {
       nsfwProjectIds
     )
     .map((configuration, kind, search, project, nsfwShown, nsfwProjects) =>
-      configuration.nonEmpty || kind.nonEmpty || search.trim.nonEmpty ||
-        project.nonEmpty || (!nsfwShown && nsfwProjects.nonEmpty)
+      HistoryFilter(
+        configuration = Some(configuration).filter(_.nonEmpty),
+        kind = Some(kind).filter(_.nonEmpty),
+        media = None,
+        search = Some(search.trim).filter(_.nonEmpty),
+        project = Some(project).filter(_.nonEmpty),
+        hideNsfw = !nsfwShown && nsfwProjects.nonEmpty
+      )
     )
     .distinct
 

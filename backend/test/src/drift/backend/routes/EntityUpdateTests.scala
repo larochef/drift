@@ -1,10 +1,8 @@
 package drift.backend.routes
 
 import drift.backend.storage.Collections
-import drift.backend.storage.StorageService
+import drift.backend.storage.{StorageService, TestDatabase}
 import drift.shared.*
-
-import java.nio.file.Files
 
 import utest.*
 
@@ -26,7 +24,7 @@ object EntityUpdateTests extends TestSuite {
 
   val tests = Tests {
     test("an update is stored under the id it names") {
-      val storage = StorageService(Files.createTempDirectory("drift-update"))
+      val storage = StorageService(TestDatabase.empty())
       storage.save(Collections.authTokens, "mine", token("mine", "before"))
       val answer = update(storage)("mine", token("mine", "after"))
       assert(answer == Right(Some(token("mine", "after"))))
@@ -35,7 +33,7 @@ object EntityUpdateTests extends TestSuite {
       )
     }
     test("a body naming another id is refused and nothing is written") {
-      val storage = StorageService(Files.createTempDirectory("drift-update"))
+      val storage = StorageService(TestDatabase.empty())
       storage.save(Collections.authTokens, "mine", token("mine", "before"))
       val answer = update(storage)("mine", token("other", "after"))
       assert(answer.isLeft)
@@ -47,7 +45,7 @@ object EntityUpdateTests extends TestSuite {
       assert(!storage.exists(Collections.authTokens, "other"))
     }
     test("a built-in is answered as stored, whatever is sent") {
-      val storage = StorageService(Files.createTempDirectory("drift-update"))
+      val storage = StorageService(TestDatabase.empty())
       storage.save(Collections.authTokens, "theirs", token("theirs", "shipped"))
       val answer = update(storage)("theirs", token("theirs", "mine now"))
       assert(answer == Right(Some(token("theirs", "shipped"))))
@@ -58,7 +56,7 @@ object EntityUpdateTests extends TestSuite {
       )
     }
     test("an entity that does not exist is not created by an update") {
-      val storage = StorageService(Files.createTempDirectory("drift-update"))
+      val storage = StorageService(TestDatabase.empty())
       assert(update(storage)("absent", token("absent", "new")) == Right(None))
       assert(!storage.exists(Collections.authTokens, "absent"))
     }

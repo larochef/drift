@@ -120,8 +120,15 @@ object backend extends BaseScala with JavaAppPackagingModule {
   }
   override def packageVersion: T[String] = Task { "0.1.0" }
 
-  /** What is worth testing without a running app: the entity migrations
-    * (`specs/38`), which are pure functions over stored JSON, what a validated
+  // SQLite is a native library
+  private val nativeAccess = "--enable-native-access=ALL-UNNAMED"
+  override def forkArgs: T[Seq[String]] =
+    Task { super.forkArgs() :+ nativeAccess }
+  override def bashScriptExtraDefines: T[Seq[String]] =
+    Task { super.bashScriptExtraDefines() :+ s"addJava $nativeAccess" }
+
+  /** What is worth testing without a running app: the database and what
+    * it takes from the files of before (`specs/38`), what a validated
     * runtime reports (`specs/06`), which parses output upstream keeps changing
     * under builds drift still has to read, and how the parameter layers fold
     * (`specs/16`), which decides every command line drift runs.
@@ -165,10 +172,12 @@ object backend extends BaseScala with JavaAppPackagingModule {
     mvn"com.softwaremill.sttp.tapir::tapir-netty-server-sync:$tapirV",
     mvn"com.softwaremill.ox::core:$oxV",
     mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:$jsoniterV",
-    // Entity migrations (specs/38) walk stored JSON whose shape no codec
-    // describes any more, so they need an AST rather than a codec.
+    // What a server answers, cleaned before a codec reads it
+    // (NativeJobClient).
     mvn"com.lihaoyi::ujson:4.4.3",
     mvn"com.softwaremill.sttp.client4::core:4.1.6",
+    mvn"org.xerial:sqlite-jdbc:3.55.0.0",
+    mvn"org.flywaydb:flyway-core:13.15.0",
     // Model cards and descriptions (specs/24): Markdown rendered and
     // strangers' HTML cleaned here, never in the page.
     mvn"org.commonmark:commonmark:0.33.0",

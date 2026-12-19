@@ -12,10 +12,12 @@ import sttp.tapir.json.jsoniter.*
   * relocated drift names the folders it really uses.
   */
 case class FileLocations(
-    /** Entities, one JSON file each. */
+    /** The settings written by hand. */
     configuration: String,
-    /** The tokens of the sites, in the configuration. */
-    authTokens: String,
+    /** Everything drift stores but media and weights, the tokens of the sites
+      * included.
+      */
+    database: String,
     /** Models drift downloaded or converted itself. */
     models: String,
     modelScope: String,

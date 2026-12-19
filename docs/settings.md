@@ -277,7 +277,7 @@ Some sources need an API token:
 
 **Add a token** stores one under a label; several can coexist per provider and
 **Make active** picks the one drift sends. Tokens are stored as plain text in
-`~/.config/drift/auth-tokens/`. Without a saved token drift falls back to the
+the database, `~/.local/share/drift/drift.db`, which only you can read. Without a saved token drift falls back to the
 `CIVITAI_API_TOKEN`, `HF_TOKEN` and `MODELSCOPE_API_TOKEN` environment variables. Listing releases on
 GitHub is anonymous unless `GITHUB_TOKEN` is set, which helps against rate limits.
 

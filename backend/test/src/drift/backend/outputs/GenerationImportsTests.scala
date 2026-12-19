@@ -2,6 +2,7 @@ package drift.backend.outputs
 
 import drift.backend.outputs.GenerationHistory
 import drift.backend.outputs.GenerationImports
+import drift.backend.storage.TestDatabase
 import drift.shared.*
 import utest.*
 
@@ -11,11 +12,9 @@ import java.nio.file.Files
 import java.util.Base64
 import javax.imageio.ImageIO
 
-import com.github.plokhotnyuk.jsoniter_scala.core.readFromArray
-
 /** Importing an image into the gallery (`specs/30`). Worth testing because the
   * entry is only useful if the rest of drift takes it for a generation: the id
-  * the history matches on, the file naming its deletes rely on, a sidecar that
+  * the history matches on, the file naming its deletes rely on, a record that
   * reads back.
   */
 object GenerationImportsTests extends TestSuite {
@@ -29,7 +28,8 @@ object GenerationImportsTests extends TestSuite {
   val tests = Tests {
     test("an import is a gallery entry the history reads back") {
       val root = Files.createTempDirectory("drift-imports")
-      val imported = GenerationImports(root)
+      val records = GenerationRecords(TestDatabase.empty())
+      val imported = GenerationImports(root, records)
         .importImage(ImageImport("holiday.jpg", dataUrl("jpeg", "image/jpeg")))
         .toOption
         .get
@@ -41,13 +41,8 @@ object GenerationImportsTests extends TestSuite {
       assert(
         Files.isRegularFile(root.resolve(output.date).resolve(output.fileName))
       )
-      val sidecar = readFromArray[Generation](
-        Files.readAllBytes(
-          root.resolve(output.date).resolve(s"${imported.id}.json")
-        )
-      )
-      assert(sidecar == imported)
-      assert(sidecar.importedFileName.contains("holiday.jpg"))
+      assert(records.day(output.date) == List(imported))
+      assert(imported.importedFileName.contains("holiday.jpg"))
     }
     test("a video is moved in under the container its bytes say") {
       val root = Files.createTempDirectory("drift-imports")
@@ -57,7 +52,10 @@ object GenerationImportsTests extends TestSuite {
       val webm =
         upload(ebml ++ "\u0001B\u0082\u0084webm".getBytes("ISO-8859-1"))
       val imported =
-        GenerationImports(root).importVideo("clip.mp4", webm).toOption.get
+        GenerationImports(root, GenerationRecords(TestDatabase.empty()))
+          .importVideo("clip.mp4", webm)
+          .toOption
+          .get
       val output = imported.outputs.head
       assert(imported.kind == "import")
       assert(output.fileName == s"${imported.id}-0.webm")
@@ -74,22 +72,30 @@ object GenerationImportsTests extends TestSuite {
       assert(GenerationImports.videoFormatOf(mp4).contains("mp4"))
 
       val text = upload("not a video".getBytes)
-      assert(GenerationImports(root).importVideo("notes.webm", text).isLeft)
+      assert(
+        GenerationImports(root, GenerationRecords(TestDatabase.empty()))
+          .importVideo("notes.webm", text)
+          .isLeft
+      )
       assert(!Files.exists(text))
     }
     test("the format comes from the bytes, not the name or the mime type") {
       val root = Files.createTempDirectory("drift-imports")
-      val imported = GenerationImports(root)
-        .importImage(
-          ImageImport("mislabelled.jpg", dataUrl("png", "image/jpeg"))
-        )
-        .toOption
-        .get
+      val imported =
+        GenerationImports(root, GenerationRecords(TestDatabase.empty()))
+          .importImage(
+            ImageImport("mislabelled.jpg", dataUrl("png", "image/jpeg"))
+          )
+          .toOption
+          .get
       assert(imported.outputs.head.format == "png")
     }
     test("anything but PNG or JPEG is refused and leaves nothing behind") {
       val root = Files.createTempDirectory("drift-imports")
-      val refused = GenerationImports(root)
+      val refused = GenerationImports(
+        root,
+        GenerationRecords(TestDatabase.empty())
+      )
         .importImage(ImageImport("animation.gif", dataUrl("gif", "image/gif")))
       assert(refused.isLeft)
       assert(Files.list(root).count() == 0)

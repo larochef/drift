@@ -2,7 +2,7 @@ package drift.backend.generation
 
 import drift.backend.Background
 import drift.backend.nativejobs.{NativeJobClient, NativeJobs}
-import drift.backend.outputs.GenerationFiles
+import drift.backend.outputs.{GenerationFiles, GenerationRecords}
 import drift.backend.session.SessionManager
 import drift.shared.*
 
@@ -17,12 +17,12 @@ import com.typesafe.scalalogging.Logger
   * `queue_position`, and a second scheduler would fight the first. Each
   * submitted job gets one daemon thread polling the native job until it is
   * terminal, so a completed image is persisted even if no browser is watching.
-  * Completed outputs and their parameter sidecar go under
-  * `~/.local/share/drift/outputs/<date>/` — the user's work, deliberately not
-  * in the deletable `~/.cache`.
+  * Completed outputs go under `~/.local/share/drift/outputs/<date>/` — the
+  * user's work, deliberately not in the deletable `~/.cache` — and their
+  * parameters into the database beside it.
   *
   * Generations are runtime state like sessions: on drift restart the in-memory
-  * list is gone, and the sidecars on disk are what history rebuilds from.
+  * list is gone, and the gallery is the database's.
   *
   * The work lives beside this file (`specs/29-split-oversized-files.md`):
   * `GenerationSubmissions`, `GenerationMonitor`, `GenerationFiles` and
@@ -32,12 +32,13 @@ final class GenerationManager(
     sessionManager: SessionManager,
     projectManager: drift.backend.projects.ProjectManager,
     val outputsRoot: Path,
+    records: GenerationRecords,
     /** Where each job is followed to its end. */
     background: Background
 ) {
   private val logger = Logger[GenerationManager]
   private val registry = GenerationRegistry(sessionManager)
-  private val files = GenerationFiles(outputsRoot)
+  private val files = GenerationFiles(outputsRoot, records)
   private val submissions = GenerationSubmissions(
     registry,
     files,
@@ -67,8 +68,8 @@ final class GenerationManager(
       sessionId: String,
       requested: ImageGenerationParameters,
       context: SubmitContext = SubmitContext(),
-      /** Free play (`specs/22-…`): outputs go to `outputs/scratch/` and no
-        * sidecar is written, until the user keeps it.
+      /** Free play (`specs/22-…`): outputs go to `outputs/scratch/` and nothing
+        * is recorded, until the user keeps it.
         */
       scratch: Boolean = false
   ): Generation = submissions.image(sessionId, requested, context, scratch)
@@ -106,9 +107,9 @@ final class GenerationManager(
       .flatMap(entry => entry.preview.map(entry.generation.id -> _))
       .toMap
 
-  /** Replaces the in-memory record of a generation whose sidecar was rewritten
-    * — moved to another project — so a live session's list does not push the
-    * old one back.
+  /** Replaces the in-memory record of a generation whose stored one was
+    * rewritten — moved to another project — so a live session's list does not
+    * push the old one back.
     */
   def replace(generation: Generation): Unit =
     registry.get(generation.id).foreach(_.generation = generation)
@@ -116,7 +117,7 @@ final class GenerationManager(
   /** Drops the in-memory record — what the gallery's delete calls once the
     * files are gone, so a live session's panel does not keep showing an output
     * that no longer exists. An active job is never forgotten: its monitor
-    * thread would write a sidecar for a generation nobody lists.
+    * thread would record a generation nobody lists.
     */
   def forget(generationId: String): Unit =
     registry

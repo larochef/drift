@@ -1,7 +1,8 @@
 package drift.backend.outputs
 
 import drift.backend.outputs.GenerationFiles
-import drift.shared.InputSource
+import drift.backend.storage.TestDatabase
+import drift.shared.*
 
 import utest.*
 
@@ -24,7 +25,7 @@ object GenerationFilesTests extends TestSuite {
   val tests = Tests {
     test("inputs keep their medium from data URL to served file") {
       val root = Files.createTempDirectory("drift-inputs")
-      val files = GenerationFiles(root)
+      val files = GenerationFiles(root, GenerationRecords(TestDatabase.empty()))
       List(
         "video/webm" -> "webm",
         "video/mp4" -> "mp4",
@@ -74,27 +75,39 @@ object GenerationFilesTests extends TestSuite {
 
     // `specs/50-inputs-from-the-gallery.md`: a picked entry arrives as the URL
     // it is served from; the bytes sd-server takes and the way back to the
-    // entry are both read off the outputs.
+    // entry come from its file and its record.
     test("a gallery output's URL becomes its bytes and names its entry") {
       val root = Files.createTempDirectory("drift-served")
       val day = Files.createDirectories(root.resolve("2026-10-02"))
       Files.write(day.resolve("g7-1-0.png"), bytes)
       Files.write(day.resolve("g7-1-1.png"), bytes)
       Files.write(day.resolve("g7-1-init.png"), bytes)
-      // A sidecar as it was written before inputs had sources: no such field.
-      Files.writeString(
-        day.resolve("g7-1.json"),
-        """{"id":"g7-1","session_id":"s","run_configuration_id":"c",
-          |"kind":"img_gen","status":"Completed","submitted_at":1,
-          |"outputs":[
-          |{"date":"2026-10-02","file_name":"g7-1-0.png",
-          | "url":"/api/outputs/2026-10-02/g7-1-0.png",
-          | "mime_type":"image/png","format":"png"},
-          |{"date":"2026-10-02","file_name":"g7-1-1.png",
-          | "url":"/api/outputs/2026-10-02/g7-1-1.png",
-          | "mime_type":"image/png","format":"png","index":1}]}""".stripMargin
+      val records = GenerationRecords(TestDatabase.empty())
+      records.record(
+        Generation(
+          id = "g7-1",
+          sessionId = "s",
+          runConfigurationId = "c",
+          kind = "img_gen",
+          status = GenerationStatus.Completed,
+          submittedAt = 1L,
+          outputs = List(0, 1).map(index =>
+            GenerationOutput(
+              date = "2026-10-02",
+              fileName = s"g7-1-$index.png",
+              url = s"/api/outputs/2026-10-02/g7-1-$index.png",
+              mimeType = "image/png",
+              format = "png",
+              index = index
+            )
+          ),
+          importedFileName = None,
+          inputSources = Nil,
+          warnings = Nil
+        ),
+        "2026-10-02"
       )
-      val files = GenerationFiles(root)
+      val files = GenerationFiles(root, records)
 
       val output = files.servedInput("/api/outputs/2026-10-02/g7-1-1.png")
       assert(output.exists(_.isRight))

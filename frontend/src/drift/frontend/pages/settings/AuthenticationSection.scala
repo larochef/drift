@@ -147,11 +147,11 @@ class AuthenticationSection(
     p(
       cls := "text-secondary is-size-7",
       child.text <-- locationsService
-        .shown(_.authTokens)
-        .map(folder =>
+        .shown(_.database)
+        .map(database =>
           "API tokens for gated downloads (Civitai answers 401 without one) and " +
             "private or gated repositories on HuggingFace and ModelScope. Stored " +
-            s"as plain text under $folder/. The active token " +
+            s"as plain text in $database, which only you can read. The active token " +
             "applies immediately — no restart; with none active, the " +
             "CIVITAI_API_TOKEN / HF_TOKEN / MODELSCOPE_API_TOKEN environment " +
             "variables are the fallback."

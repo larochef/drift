@@ -23,7 +23,7 @@ prompts are long. Plus one gap: post-processing only accepts gallery entries.
 - **Importing images.** "⤓ Import images or videos" in the gallery toolbar, or files
   dropped anywhere on the gallery, `POST /api/history/imports` (file name +
   data URL). Each image becomes a gallery entry of its own: kind `import`,
-  completed, one output `<id>-0.<png|jpeg>` and its `<id>.json` sidecar under
+  completed, one output `<id>-0.<png|jpeg>` filed under
   today, the usual `g<millis>-<n>` id; no session, no run configuration
   (shown as "Imported"), no request, no project, its original name in
   `importedFileName`. Post-processing takes it like any recorded output and

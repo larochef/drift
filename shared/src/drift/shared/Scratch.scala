@@ -12,10 +12,10 @@ import sttp.tapir.json.jsoniter.*
 /** Free play's write side (`specs/22-free-play-and-scratch-generations.md`).
   *
   * A generation submitted with `scratch=true` lands under `outputs/scratch/`
-  * and writes no sidecar, so history — which only counts date directories —
-  * never sees it. **Keep** promotes one into the outputs proper: the files move
-  * into their day, the sidecar is written, and with a project named the recipe
-  * becomes a version of it like any submission would.
+  * and is not recorded, so history never sees it. **Keep** promotes one into
+  * the outputs proper: the files move into their day, it is recorded, and with
+  * a project named the recipe becomes a version of it like any submission
+  * would.
   */
 
 /** Where a kept generation should land. Without a project it is a plain gallery

@@ -512,12 +512,12 @@ object GenerationDetailHost {
       sourcePrompt: String
   )
 
-  /** How many files one generation owns on disk: its outputs, the input images
-    * externalized beside them, and the sidecar.
+  /** How many files one generation owns on disk: its outputs, and the input
+    * images externalized beside them.
     */
   def fileCount(generation: Generation): Int =
     generation.outputs.size +
-      RecordedParameters.inputMedia(generation).size + 1
+      RecordedParameters.inputMedia(generation).size
 
   /** The one confirmation every delete goes through, wherever the button is: it
     * names the kind, the file count and the prompt, because the files go with

@@ -35,19 +35,17 @@ final class GalleryDaySection(
   lazy val element: HtmlElement = div(
     cls := "gallery-day",
     dataAttr("date") := date,
-    // Under a filter a day shows for what it has that matches: not while it
-    // is still being read, and not at all with nothing to show.
-    display <-- loaded.combineWith(shown, filters.filtering, loading).map {
-      case (Some(_), Nil, _, _)  => "none"
-      case (None, _, true, true) => "none"
-      case _                     => ""
+    // Read, a day is there for what it has that matches the filters.
+    display <-- loaded.combineWith(shown).map {
+      case (Some(_), Nil) => "none"
+      case _              => ""
     },
     div(
       cls := "gallery-day-heading",
       h2(cls := "subtitle text-primary mb-0", date),
       span(
         cls := "tag",
-        // What is shown once the day is read; what it holds until then.
+        // What is shown once the day is read; what it has to show until then.
         child.text <-- loaded.combineWith(shown, daySignal).map {
           case (Some(_), matching, _) => matching.size.toString
           case (None, _, day)         => day.count.toString

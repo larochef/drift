@@ -24,7 +24,7 @@ final private[backend] class GenerationEntry(
 }
 
 /** The generations of this drift run, held in memory — runtime state like
-  * sessions, gone on restart, rebuilt by the history from the sidecars — and
+  * sessions, gone on restart, rebuilt by the history from the database — and
   * the way to the sessions running them.
   */
 final private[backend] class GenerationRegistry(

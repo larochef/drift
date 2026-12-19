@@ -69,8 +69,8 @@ when it is a ROCm build. [`06`](06-sdcpp-runtime.md), [`17`](17-assistant-runtim
 **Session** — a live process started from a configuration on a runtime, with a
 port, a status and a log. [`07`](07-launch-and-supervision.md).
 
-**Generation** — one job's recorded request and outputs, kept as a sidecar beside
-the files. [`08`](08-inference-ui.md), [`12`](12-gallery.md).
+**Generation** — one job's recorded request and outputs, kept in the database,
+its files beside. [`08`](08-inference-ui.md), [`12`](12-gallery.md).
 
 **Project** — where work lives: a kind (image or video), prompt versions, a
 conversation with the assistant, and the generations made in it.
@@ -98,8 +98,8 @@ See [`16`](16-parameter-resolution.md).
   subject (`Api`, `Runtimes`, `Sessions`, `Generation`, `Projects`, …).
 - `backend/` — tapir + Netty on port 4321, one package per subject (`runtime`,
   `session`, `sdserver`, `postprocess`, `projects`, `assistant`, `conversion`, …).
-  Persistence is one JSON file per entity at `~/.config/drift/<type>/<id>.json`;
-  no database. Reference data seeds from `backend/resources/reference/`.
+  Persistence is one SQLite file, a JSON record per entity
+  ([`38`](38-database.md)). Reference data seeds from `backend/resources/reference/`.
   Concurrency is ox: `main` is one `supervised` scope, and background work
   (jobs, downloads, monitors, output readers) runs as unsupervised forks of it
   through `Background` — a failure ends that work, never drift — with
@@ -120,7 +120,8 @@ tab each), **Model Cache**, **Settings**. Each page has exactly one URL.
 
 | path | holds | regenerable |
 |---|---|---|
-| `~/.config/drift/<type>/` | entities: architectures, models, run-configurations, runtimes, loras, upscalers, projects, conversations, auth-tokens, settings | no |
+| `~/.local/share/drift/drift.db` | everything stored but media and weights; `backups/` beside it | **no** |
+| `~/.config/drift/settings/sessions.json` | launch limits, written by hand | no |
 | `~/.cache/drift/models/<family>/<slug>-<modelId>/<slug>-<versionId>/<fileId>-<name>` | Civitai weights | yes |
 | `~/.cache/drift/models/<family>/converted/` | converted GGUFs ([`25`](25-model-conversion.md)) | yes |
 | `~/.cache/drift/loras/<architectureId>/…` | LoRAs, one root per architecture | yes |
@@ -128,15 +129,15 @@ tab each), **Model Cache**, **Settings**. Each page has exactly one URL.
 | `~/.cache/drift/runtimes/{sd-cpp,llama-cpp}/<tag>-<backend>/`, `…/therock/<gfx>-<version>/` | unpacked releases and ROCm builds | yes |
 | `~/.cache/drift/logs/` | session and job logs | yes |
 | `~/.cache/huggingface/hub/` | HuggingFace weights, in HuggingFace's own layout | yes |
-| `~/.local/share/drift/outputs/<date>/` | generations and sidecars; `scratch/` for free play | **no** |
+| `~/.local/share/drift/outputs/<date>/` | generated images and videos; `scratch/` for free play | **no** |
 
 Rules: HuggingFace files live in the shared HuggingFace cache, never under
 `~/.cache/drift`; `~/.cache` must stay safe to delete; the user's work lives under
-`~/.local/share` and their configuration under `~/.config`.
+`~/.local/share`, and what they write by hand under `~/.config`.
 
 Every root is resolved once at startup by `backend/.../Locations.scala` and
 logged: drift's own variable (`DRIFT_CONFIG_DIR`, `DRIFT_CACHE_ROOT`,
-`DRIFT_RUNTIMES_ROOT`, `DRIFT_OUTPUTS_ROOT`), else the convention's variable
+`DRIFT_RUNTIMES_ROOT`, `DRIFT_OUTPUTS_ROOT`, `DRIFT_DATABASE`), else the convention's variable
 (`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`; `HF_HUB_CACHE` or
 `HF_HOME` for the HuggingFace hub), else the home default, where
 `DRIFT_APP_NAME` (default `drift`) names the folder under each convention

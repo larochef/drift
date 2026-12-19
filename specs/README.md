@@ -49,7 +49,7 @@ in [`../docs/`](../docs/README.md).
 | [35](35-assistant-loras.md) | LoRAs on chat models: adapters loaded at launch, defaults applied per reply | done in code, not run live (no use for it today) |
 | [36](36-huggingface-examples.md) | Examples in the HuggingFace browser: image tiles, an Examples tab, the card's gallery | done |
 | [37](37-modelscope.md) | ModelScope: a model source, its browser (LoRAs by base model, covers), downloads | done |
-| [38](38-entity-migrations.md) | Entity migrations | done |
+| [38](38-database.md) | The database | done |
 | [39](39-seamless-edit.md) | Edit: change part of a picture by instruction, keep the rest — made once and carried up by SeedVR2 | done in code, used since 2026-10-06; follows the change past a selection, edits at the picture's own size first — run end to end on an isolated drift 2026-10-07 |
 | [40](40-pause-and-resume.md) | Pausing a tiled job, and resuming it after a restart | done |
 | [41](41-text-projects.md) | Text projects: a kept conversation with a raw chat model | done |

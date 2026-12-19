@@ -49,7 +49,7 @@ configuration prefers over its architecture's default — 32)
 ```
 
 - CRUD at `/api/run-configurations`; storage
-  `~/.config/drift/run-configurations/<id>.json`. `lastUsedAt` is set by every
+  the table `run_configuration` (38). `lastUsedAt` is set by every
   launch.
 - `CommandLine.blockers` (shared) answers `List[LaunchBlocker]`:
   `UnknownArchitecture`, `UnassignedCheckpoint`, `MissingModel`,

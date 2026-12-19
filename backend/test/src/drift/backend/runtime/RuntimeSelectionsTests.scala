@@ -1,9 +1,8 @@
 package drift.backend.runtime
 
-import drift.backend.storage.StorageService
+import drift.backend.storage.{StorageService, TestDatabase}
 import drift.shared.*
 
-import java.nio.file.Files
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 
 import utest.*
@@ -17,7 +16,7 @@ object RuntimeSelectionsTests extends TestSuite {
     test("concurrent defaults both stick") {
       (1 to 20).foreach { _ =>
         val selections =
-          RuntimeSelections(StorageService(Files.createTempDirectory("sel")))
+          RuntimeSelections(StorageService(TestDatabase.empty()))
         val start = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(2)
         List(

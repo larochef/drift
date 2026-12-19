@@ -26,8 +26,8 @@ final private[backend] class ScratchGenerations(
   /** Promotes one free-play generation to a kept one: its files move from
     * `outputs/scratch/` into the day it was submitted, the recorded input URLs
     * follow them, a named project turns the recipe into one of its versions the
-    * way a submission would, and only then is the sidecar written — which is
-    * what puts it in the gallery.
+    * way a submission would, and only then is it recorded — which is what puts
+    * it in the gallery.
     *
     * Answers `None` for an id that is not a finished scratch generation: it was
     * kept already, it is still running, or its session is gone and took the
@@ -107,7 +107,7 @@ final private[backend] class ScratchGenerations(
               )
             )
             .getOrElse(moved)
-          files.writeSidecar(tagged)
+          files.record(tagged)
           registry.get(generationId).foreach(_.generation = tagged)
           logger.info(
             s"Kept generation $generationId into $date" +

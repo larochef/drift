@@ -14,17 +14,21 @@ final class GalleryFilters(
     labels: GalleryLabels
 ) extends GalleryFilterState(projectService) {
 
-  /** The configurations seen in the loaded days — what the filter offers. */
+  /** The configurations the gallery was made with — what the filter offers. */
   val configurationOptions: Signal[List[(String, String)]] =
-    historyService.generationsByDay.combineWith(labels.labels).map {
-      (byDay, known) =>
-        byDay.values.flatten
-          .map(_.runConfigurationId)
+    Signal
+      .combine(
+        historyService.configurations,
+        historyService.generationsByDay,
+        labels.labels
+      )
+      .map { (recorded, byDay, known) =>
+        // A generation made since they were listed may be a configuration's first
+        (recorded ++ byDay.values.flatten.map(_.runConfigurationId))
           // Imports have none, and "" is already "All configurations".
           .filter(_.nonEmpty)
-          .toList
           .distinct
           .map(id => id -> labels.labelOf(known, id))
           .sortBy(_._2)
-    }
+      }
 }

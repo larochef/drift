@@ -14,9 +14,16 @@ final class ProjectManager(storage: StorageService) {
 
   /** The project and version a generation belongs to, `None` outside a project.
     * Compares and stores the *recorded* request (inputs as URLs), so a version
-    * reads exactly like the sidecar of its generations.
+    * reads exactly like its generations.
     */
   def versionFor(
+      context: SubmitContext,
+      generation: Generation
+  ): Either[String, Option[(String, String)]] =
+    // One at a time: two submissions must not take the same number
+    storage.transaction(versionOf(context, generation))
+
+  private def versionOf(
       context: SubmitContext,
       generation: Generation
   ): Either[String, Option[(String, String)]] =

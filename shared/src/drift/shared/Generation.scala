@@ -489,8 +489,8 @@ object InputSource {
 
 /** One generation job, drift's view: the native job's lifecycle plus what drift
   * adds — which session and run configuration produced it, the full request,
-  * and the files persisted on completion. Written as the sidecar JSON next to
-  * the outputs, so history (`specs/08-inference-ui.md`) can reload it.
+  * and the files persisted on completion. Recorded in the database as this
+  * JSON, so history (`specs/08-inference-ui.md`) can reload it.
   *
   * A submission that is *refused* — session unknown, not ready, queue full —
   * answers with a `Generation` already `Failed`, the reason in `error`,
@@ -537,7 +537,7 @@ case class Generation(
     projectId: Option[String] = None,
     promptVersionId: Option[String] = None,
     /** Free play (`specs/22-free-play-and-scratch-generations.md`): the outputs
-      * live under `outputs/scratch/`, no sidecar was written, and nothing folds
+      * live under `outputs/scratch/`, nothing was recorded, and nothing folds
       * it into the gallery or a project. Keeping it clears this.
       */
     scratch: Boolean = false

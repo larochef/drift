@@ -15,7 +15,7 @@ them. Downloading is always your explicit action.
   checkpoints, `loras/` for LoRAs, `upscale/` for upscaler weights. Set
   `DRIFT_CACHE_ROOT` to move drift's root.
 - Every cache folder is safe to delete: your tuning (default strengths, NSFW
-  flags, registered models) lives in `~/.config/drift`, not beside the files.
+  flags, registered models) lives in drift's database, not beside the files.
 
 ## Tabs
 

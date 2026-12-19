@@ -16,8 +16,8 @@ import drift.backend.process.ChildProcesses
 import drift.backend.projects.ProjectManager
 import drift.backend.routes.*
 import drift.backend.runtime.{RuntimeCatalog, RuntimeManager}
-import drift.backend.session.{MachineMonitor, SessionManager}
-import drift.backend.storage.StorageService
+import drift.backend.session.*
+import drift.backend.storage.*
 import drift.backend.upscale.UpscalerManager
 
 import scala.concurrent.duration.DurationInt
@@ -29,9 +29,22 @@ import sttp.tapir.server.ServerEndpoint
 import sttp.tapir.server.netty.{NettyConfig, NettySocketConfig}
 import sttp.tapir.server.netty.sync.*
 
+@main def main(arguments: String*): Unit = arguments.toList match {
+  case Nil => serve()
+  // Reads, counts and stops: no server, nothing written but temporary files
+  case List("--check-import") =>
+    ImportCheck.run(Locations.fromEnvironment()).foreach(println)
+  case _ =>
+    System.err.println(
+      "drift takes no argument but --check-import, which tells what importing " +
+        "the files of a drift without a database would give"
+    )
+    sys.exit(2)
+}
+
 // One scope for all of drift: every piece of background work is a fork of it
 // (`Background`), so none outlives the server.
-@main def main: Unit = supervised {
+private def serve(): Unit = supervised {
   val logger = Logger("drift.backend.main")
   val background = Background()
   // Every root drift writes to, resolved once here and handed down: the
@@ -40,12 +53,17 @@ import sttp.tapir.server.netty.sync.*
   logger.info(
     s"""Locations (${locations.appName}):
        |  configuration  ${locations.configDir}
+       |  database       ${locations.database}
        |  cache          ${locations.cacheRoot}
        |  runtimes       ${locations.runtimesRoot}
        |  outputs        ${locations.outputsRoot}
        |  HuggingFace    ${locations.huggingFaceRoot}""".stripMargin
   )
-  val storage = StorageService(locations.configDir)
+  val database = Database.open(
+    locations.database,
+    LegacyFiles(locations.configDir, locations.outputsRoot)
+  )
+  val storage = StorageService(database)
   storage.init
 
   val modelCache = ModelCache(
@@ -123,14 +141,22 @@ import sttp.tapir.server.netty.sync.*
     storage,
     modelCache,
     runtimeManager,
+    readSettings = () => SessionSettings.read(locations.configDir),
     logsRoot = locations.logsRoot,
     lorasRoot = locations.lorasRoot,
     background = background
   )
   val outputsRoot = locations.outputsRoot
   val projectManager = ProjectManager(storage)
+  val generationRecords = GenerationRecords(database)
   val generationManager =
-    GenerationManager(sessionManager, projectManager, outputsRoot, background)
+    GenerationManager(
+      sessionManager,
+      projectManager,
+      outputsRoot,
+      generationRecords,
+      background
+    )
   val assistantMedia =
     AssistantMedia(
       uploadsRoot = locations.uploadsRoot,
@@ -143,20 +169,18 @@ import sttp.tapir.server.netty.sync.*
     locations.lorasRoot
   )
   val generationHistory =
-    GenerationHistory(outputsRoot, generationManager.forget)
-  val generationImports = GenerationImports(outputsRoot)
+    GenerationHistory(generationRecords, outputsRoot, generationManager.forget)
+  val generationImports = GenerationImports(outputsRoot, generationRecords)
   val projectCovers =
     drift.backend.projects.ProjectCovers(
       storage,
-      generationHistory,
+      generationRecords,
       outputsRoot
     )
   val generationMoves = GenerationMoves(
-    outputsRoot,
-    generationHistory,
+    generationRecords,
     generationManager,
     projectManager,
-    projectCovers,
     storage
   )
   // Free play does not survive a restart: whatever the last run left in
@@ -167,7 +191,7 @@ import sttp.tapir.server.netty.sync.*
     storage = storage,
     outputsRoot = outputsRoot,
     logsRoot = locations.logsRoot,
-    history = generationHistory,
+    records = generationRecords,
     upscalerManager = upscalerManager,
     loraManager = loraManager,
     runtimeManager = runtimeManager,
@@ -201,8 +225,18 @@ import sttp.tapir.server.netty.sync.*
         StoredGenerationPreferences(storage)
       ) ++
       scratchEndpoints(generationManager) ++
-      historyEndpoints(generationHistory, generationImports, generationMoves) ++
-      projectEndpoints(storage, generationHistory, projectCovers) ++
+      historyEndpoints(
+        generationRecords,
+        generationHistory,
+        generationImports,
+        generationMoves
+      ) ++
+      projectEndpoints(
+        storage,
+        generationRecords,
+        generationHistory,
+        projectCovers
+      ) ++
       postProcessEndpoints(postProcessManager) ++
       conversionEndpoints(conversionManager) ++
       loraEndpoints(storage, loraManager) ++
@@ -259,6 +293,8 @@ import sttp.tapir.server.netty.sync.*
     // And whatever else is running: an sd-cli of an upscale or a conversion.
     ChildProcesses.stopAll()
     server.stop()
+    // Last: what was running may have had something left to record
+    database.close()
   }))
 
   logger.info(s"Server started on http://localhost:${server.port}")

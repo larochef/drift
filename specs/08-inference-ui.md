@@ -93,7 +93,7 @@ built from what the loaded model reports it supports, not from hardcoded lists.
   ([`49`](49-lora-sampling-settings.md)) lands on them.
 - Random seed: with Random ticked the panel draws a 31-bit seed per
   submission and shows it; the backend draws one for any request that still
-  arrives negative, so the sidecar always records the seed actually used.
+  arrives negative, so the record always has the seed actually used.
 - The request carries structured `lora` (09), `hires` and `vae_tiling` (10)
   objects; the rest of the form is 14.
 
@@ -122,8 +122,8 @@ built from what the loaded model reports it supports, not from hardcoded lists.
   `ScratchGenerations` (22); `outputs/GenerationFiles` writes what a job made;
   `nativejobs/NativeJobs` is the client of the job protocol
   (`drift.protocol`, 55).
-- Outputs: `~/.local/share/drift/outputs/<date>/<id>-<n>.<ext>` with an
-  `<id>.json` sidecar (the `Generation`). Input images are externalized to
+- Outputs: `~/.local/share/drift/outputs/<date>/<id>-<n>.<ext>` and
+  the `Generation` in the database (38). Input images are externalized to
   `<id>-init.png`, `<id>-ref-<n>.png` etc. and the recorded parameters carry
   their URLs, never base64.
 - A refused submission answers with a `Generation` already `Failed`.

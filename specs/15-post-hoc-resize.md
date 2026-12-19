@@ -137,7 +137,7 @@ is 26; the redraw pass that usually follows is 27.
   a failure, having already deleted the partial output. `NativeJobs.cancel`
   is the one place that knows `POST /sdcpp/v1/jobs/{id}/cancel`;
   `GenerationManager.cancel` calls it too.
-- The derived entry is a full `Generation` sidecar in the parent's day, kind
+- The derived entry is a full `Generation` filed under the parent's day, kind
   `upscale`/`pid`/`redraw`, no session, no request, `derivation:
   Derivation(parentId, parentDate, parentFileName, operation, upscalerId,
   repeats, width, height, configurationId, prompt, steps, seed, strength,

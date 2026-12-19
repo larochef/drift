@@ -64,10 +64,10 @@ object ProjectKind {
 /** One recipe: the full request as submitted — prompt, negative prompt, size,
   * sampling, LoRAs, hires or frames, tiling — and the configuration it ran on.
   * Shaped like the generation that made it, job kind and that kind's
-  * parameters, so a version reads like the sidecar of its generations and seeds
-  * the form the way reusing one of them does. The seed and the input images are
-  * not part of a recipe's identity: a re-roll is the same version, and the
-  * inputs are recorded as URLs beside the outputs.
+  * parameters, so a version reads like its generations and seeds the form the
+  * way reusing one of them does. The seed and the input images are not part of
+  * a recipe's identity: a re-roll is the same version, and the inputs are
+  * recorded as URLs beside the outputs.
   */
 case class PromptVersion(
     id: String,
@@ -138,8 +138,8 @@ case class Project(
 }
 object Project {
   given Schema[Project] = Schema.derived
-  // Snake case like the sidecars, so an embedded request reads the same in
-  // both files; no discriminator, the enum has only singleton cases.
+  // Snake case like a generation, so an embedded request reads the same in
+  // both; no discriminator, the enum has only singleton cases.
   given JsonValueCodec[Project] = JsonCodecMaker.make(
     storedRecord
       .withDiscriminatorFieldName(None)
@@ -200,7 +200,7 @@ val updateProject
     .out(jsonBody[Option[Project]])
 
 /** Deletes the project and its versions; the generations it made keep their
-  * files and sidecars, only the listing by project is gone. Deleting those too
+  * files and records, only the listing by project is gone. Deleting those too
   * is a separate call — [[deleteProjectGenerations]] — so that "the project,
   * not the images" stays possible.
   */
@@ -208,7 +208,7 @@ val deleteProject: PublicEndpoint[String, Unit, Boolean, Any] =
   base.delete.in("projects" / path[String]).out(jsonBody[Boolean])
 
 /** Deletes every generation tagged with the project — output files,
-  * externalized inputs and sidecars — and answers with the ids that went. The
+  * externalized inputs and records — and answers with the ids that went. The
   * project document itself is untouched: the frontend asks for both when the
   * user confirms both.
   */
@@ -240,8 +240,7 @@ val getProjectCover: PublicEndpoint[String, Unit, (Array[Byte], String), Any] =
 def projectCoverPath(projectId: String): String =
   s"/api/projects/$projectId/cover"
 
-/** Every recorded generation tagged with the project, newest first — a walk of
-  * the sidecars, since they are the durable record.
+/** Every recorded generation tagged with the project, newest first.
   */
 val listProjectGenerations
     : PublicEndpoint[String, Unit, List[Generation], Any] =

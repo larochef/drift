@@ -71,8 +71,7 @@ class ModelForm(
 
   def snapshot(): Option[Model] = source.now().map { picked =>
     Model(
-      // Entity ids become file names (~/.config/drift/models/<id>.json), so
-      // slashes would create nested paths that `list` never sees.
+      // An id is one segment of the API's paths: no slash in it.
       editing.map(_.id).getOrElse(modelId.now().replace('/', '-')),
       familyId,
       modelLabel.now(),

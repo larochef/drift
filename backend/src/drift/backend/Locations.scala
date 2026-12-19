@@ -20,13 +20,17 @@ import java.nio.file.{Path, Paths}
 final case class Locations(
     /** The folder name under each convention root. */
     appName: String,
-    /** Entities, one JSON file each (`StorageService`). */
+    /** What is written by hand (`SessionSettings`), and the entities of a drift
+      * that had no database (`LegacyFiles`).
+      */
     configDir: Path,
+    /** Everything drift stores but media and weights (`Database`). */
+    database: Path,
     /** Model weights, LoRAs, upscalers, runtimes, logs, assistant uploads. */
     cacheRoot: Path,
     /** Installed runtimes and their TheRock builds. */
     runtimesRoot: Path,
-    /** Generated images and videos with their sidecars. */
+    /** Generated images and videos. */
     outputsRoot: Path,
     /** The HuggingFace hub cache drift shares with every other HF tool. */
     huggingFaceRoot: Path
@@ -47,7 +51,7 @@ final case class Locations(
     }
     FileLocations(
       configuration = show(configDir),
-      authTokens = show(configDir.resolve("auth-tokens")),
+      database = show(database),
       models = show(cacheRoot.resolve("models")),
       modelScope = show(cacheRoot.resolve("modelscope")),
       loras = show(lorasRoot),
@@ -84,15 +88,27 @@ object Locations {
         .getOrElse("drift")
     val cacheRoot =
       variable("DRIFT_CACHE_ROOT").getOrElse(xdgCache.resolve(appName))
+    val relocatedConfig = variable("DRIFT_CONFIG_DIR")
+    val relocatedOutputs = variable("DRIFT_OUTPUTS_ROOT")
     Locations(
       appName = appName,
-      configDir =
-        variable("DRIFT_CONFIG_DIR").getOrElse(xdgConfig.resolve(appName)),
+      configDir = relocatedConfig.getOrElse(xdgConfig.resolve(appName)),
       cacheRoot = cacheRoot,
       runtimesRoot = variable("DRIFT_RUNTIMES_ROOT").getOrElse(
         cacheRoot.resolve("runtimes")
       ),
-      outputsRoot = variable("DRIFT_OUTPUTS_ROOT")
+      // It goes with the outputs whose records it holds, or with the
+      // configuration it is first made from: a trial on a copy of either does
+      // not write to the database of the real one
+      database = variable("DRIFT_DATABASE")
+        .orElse(
+          relocatedOutputs
+            .map(_.toAbsolutePath.normalize)
+            .map(folder => folder.resolveSibling(s"${folder.getFileName}.db"))
+        )
+        .orElse(relocatedConfig.map(_.resolve("drift.db")))
+        .getOrElse(xdgData.resolve(appName).resolve("drift.db")),
+      outputsRoot = relocatedOutputs
         .getOrElse(xdgData.resolve(appName).resolve("outputs")),
       huggingFaceRoot = variable("HF_HUB_CACHE")
         .orElse(variable("HF_HOME").map(_.resolve("hub")))

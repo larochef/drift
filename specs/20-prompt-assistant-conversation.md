@@ -70,8 +70,7 @@ version vN → generate → look → ask the assistant → proposal → apply �
   compactedAt)`; `ConversationMessage(id, role, text, reasoning, previews,
   proposal, promptBase, promptTokens, completionTokens, error, createdAt)`;
   `PromptProposal(prompt, negativePrompt)`.
-- Stored as `~/.config/drift/conversations/<projectId>.json`, never beside
-  the project: every file in `projects/` is decoded as a `Project`.
+- Stored in the table `conversation` (38), by the project's id.
   `GET /api/projects/{id}/conversation` answers an empty one; `PUT` replaces
   it whole; deleting the project deletes it.
 - `Architecture.promptingNotes: Option[String]`, seeded for the built-in

@@ -26,7 +26,9 @@ class PicturePointer(
     /** Whether the grid is drawn, since only a drawn line can be grabbed. */
     showTiles: Signal[Boolean],
     /** Where the grid is cut: a grid drag moves it. */
-    gridOffset: Var[TileOffset]
+    gridOffset: Var[TileOffset],
+    /** A plain click on the picture, where there is no box for it to clear. */
+    onClicked: FullSizePicture.Point => Unit
 ) {
 
   /** The drag under way: where it started, where it is now, and what it
@@ -50,6 +52,11 @@ class PicturePointer(
 
   /** The grid drag under way: where it started and where the grid was then. */
   private val movingGrid = Var(Option.empty[PicturePointer.GridMove])
+
+  /** Where a press landed on screen, while it may still turn out to be a plain
+    * click: not on a grid line, and with no box on the picture.
+    */
+  private val pressed = Var(Option.empty[(Double, Double)])
 
   /** Whether the pointer is over a grid line, which is what the move cursor
     * follows.
@@ -137,7 +144,13 @@ class PicturePointer(
         image.selection
           .filter(_ => boxAllowed.now())
           .flatMap(PicturePointer.Grip.at(_, point, radius))
-      if (grip.isEmpty && onGrid(point, image, radius))
+      val grabsGrid = grip.isEmpty && onGrid(point, image, radius)
+      pressed.set(
+        Option.when(
+          event.button == 0 && !grabsGrid && image.selection.isEmpty
+        )((event.clientX, event.clientY))
+      )
+      if (grabsGrid)
         movingGrid.set(Some(PicturePointer.GridMove(point, gridOffset.now())))
       else if (boxAllowed.now())
         dragging.set(
@@ -193,6 +206,21 @@ class PicturePointer(
     started.foreach(movement =>
       if (movement.isClick && movement.grip.isEmpty) clearSelection()
     )
+  }
+
+  /** The button comes up over the picture: the drag ends, and a press that
+    * stayed where it was is a click.
+    */
+  private def lift(event: dom.MouseEvent): Unit = {
+    val clicked = pressed
+      .now()
+      .exists((x, y) =>
+        math.abs(event.clientX - x) <= PicturePointer.ClickPixels &&
+          math.abs(event.clientY - y) <= PicturePointer.ClickPixels
+      )
+    pressed.set(None)
+    release()
+    if (clicked) onClicked(FullSizePicture.Point.of(event))
   }
 
   /** The box a drag makes: a new one, the old one moved, or the old one resized
@@ -283,9 +311,10 @@ class PicturePointer(
             )
           )
     },
-    onMouseUp --> (_ => release()),
+    onMouseUp --> lift,
     onMouseLeave --> { _ =>
       pointerOverGrid.set(false)
+      pressed.set(None)
       if (dragging.now().isDefined || movingGrid.now().isDefined) release()
     }
   )
@@ -304,6 +333,9 @@ object PicturePointer {
     * per picture.
     */
   val GrabPixels: Int = 14
+
+  /** How far a press may slip and still be a click, in screen pixels. */
+  val ClickPixels: Int = 3
 
   /** What a press grabbed: a corner of the box, or its middle. */
   enum Grip derives CanEqual {

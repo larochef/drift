@@ -99,9 +99,12 @@ gallery shows, so nothing depends on a session or on drift's in-memory state.
   side is at most 2048, made once and cached under `~/.cache/drift/previews/`:
   43 ms for the same picture, sixteen times quicker. An image already that
   small, and any video, is served unchanged.
-- **⤢ Full size** opens the file itself in a new tab — there is no zoom in the
-  detail view, so that is where full resolution is looked at
-. It carries `rel="external"`, which is the only thing
+- **A click on the picture opens it at its real size** over the detail
+  (`FullSizePicture`), scrolled to the point clicked; the preview stands in
+  while the file loads. A click or Escape closes it, and only it. While a
+  tiled task is open, the press belongs to the box and the grid first: a click
+  opens the picture only off the grid's lines and with no box to clear.
+- **⤢ Full size** opens the file itself in a new tab. It carries `rel="external"`, which is the only thing
   frontroute's `LinkHandler` consults: a same-origin `<a>` without it is
   swallowed, `preventDefault`ed and pushed into the router, which finds no
   route for `/api/outputs/…` and renders the shell around nothing. `target`

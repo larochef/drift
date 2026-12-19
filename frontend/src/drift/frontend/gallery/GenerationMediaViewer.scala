@@ -18,8 +18,9 @@ import org.scalajs.dom
   * corner, and it says as it moves how many tiles it would cost — a tile is a
   * whole pass of the model, so that number is the price. Its sides stick to the
   * lengths where the price changes and cross only when the drag insists. A
-  * click clears it, and so does every change of output, since the box belongs
-  * to the picture it was drawn on.
+  * click clears it — with no box to clear, a click opens the picture at its
+  * real size (`FullSizePicture`) — and so does every change of output, since
+  * the box belongs to the picture it was drawn on.
   */
 class GenerationMediaViewer(
     generation: Generation,
@@ -60,7 +61,9 @@ class GenerationMediaViewer(
     /** How far that grid is shifted. Dragging one of its lines moves it, so the
       * cuts can be placed away from a face — this is where that drag lands.
       */
-    gridOffset: Var[TileOffset]
+    gridOffset: Var[TileOffset],
+    /** A click on the picture, where it asks to see it at its real size. */
+    onFullSize: FullSizePicture.Point => Unit
 ) extends Component {
 
   /** The size of the file behind the preview, asked for when one is shown. The
@@ -73,7 +76,14 @@ class GenerationMediaViewer(
 
   /** What a press, a move and a release do to the box and the grid. */
   private val pointer =
-    PicturePointer(viewed, geometry, selectable, showTiles, gridOffset)
+    PicturePointer(
+      viewed,
+      geometry,
+      selectable,
+      showTiles,
+      gridOffset,
+      onFullSize
+    )
 
   /** The box, its handles and what it would cost, over the picture. */
   private val overlay: Signal[Option[HtmlElement]] =
@@ -206,7 +216,13 @@ class GenerationMediaViewer(
       // A tiled task draws its grid, which can be dragged; the box belongs to
       // the tasks that take a selection.
       if (!tiled)
-        div(cls := "gallery-selectable", ratio, picture, jobPictureLayer)
+        div(
+          cls := "gallery-selectable",
+          ratio,
+          picture,
+          jobPictureLayer,
+          onClick --> (event => onFullSize(FullSizePicture.Point.of(event)))
+        )
       else
         div(
           cls := "gallery-selectable",

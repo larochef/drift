@@ -312,16 +312,18 @@ than in the form: they change nothing about the job.
   lines; click it (or the ⤢) to read the whole of it over the page.
 - The image you see is a copy scaled to the screen, not the file: drift's
   upscales reach 16384² and hundreds of MB, which a browser takes the better part of a
-  second to decode and much longer on a busy machine. **⤢ Full size** under
-  the image opens the original in a new tab, which is where full resolution
-  is looked at. Everything else — redraw, upscale, the selection — works on
+  second to decode and much longer on a busy machine. **Click the image** to
+  see the file at its real size over the page, on the spot you clicked: scroll
+  to move around, click again or press Escape to come back. **⤢ Full size** in
+  the title bar opens the same file in a new tab. Everything else — redraw, upscale, the selection — works on
   the file itself, whatever the screen shows.
 - **The address bar follows the image**: opening one gives it a URL, in the
   gallery and in a project alike, so a refresh — after a repaint lands, say —
   comes back to the same image rather than the grid.
 - **Redrawing one part**: drag a box over the image and the button becomes
   **✨ Redraw selection** — only what you framed is repainted, the rest of the
-  file is untouched. A click on the picture clears the box, and so does
+  file is untouched. A click on the picture clears the box (with no box, it
+  opens the image at its real size), and so does
   switching output or looking at the original.
 
   The box can be adjusted: drag a corner to resize it, drag its middle to move

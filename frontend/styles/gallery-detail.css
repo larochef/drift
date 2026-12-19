@@ -218,6 +218,36 @@
   margin: 0 auto;
   line-height: 0;
   user-select: none;
+  cursor: zoom-in;
+}
+
+/* The picture at its real size, over the detail: scrolled where it is larger
+   than the window, centred where it is smaller. */
+.gallery-full-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  overflow: auto;
+  outline: none;
+  background: rgba(0, 0, 0, 0.9);
+  cursor: zoom-out;
+}
+
+.gallery-full-view img {
+  flex: none;
+  margin: auto;
+  max-width: none;
+  width: var(--picture-width, auto);
+  height: var(--picture-height, auto);
+  background-size: 100% 100%;
+}
+
+.gallery-full-view .delete {
+  position: fixed;
+  top: 1rem;
+  right: 1.5rem;
+  background-color: rgba(0, 0, 0, 0.6);
 }
 
 /* Only the result takes a box: the compare view shows the original, which a

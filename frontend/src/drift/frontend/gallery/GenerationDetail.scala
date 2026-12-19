@@ -274,7 +274,7 @@ class GenerationDetail(
       )
 
   /** The file itself, in a tab of its own: the page shows a copy scaled to the
-    * screen and offers no zoom, so this is where full resolution is looked at.
+    * screen, and its real size only over the detail (`FullSizePicture`).
     */
   private def fullSizeLink: Signal[Option[HtmlElement]] =
     picture.shownOutput
@@ -311,6 +311,33 @@ class GenerationDetail(
           "⤢ Full size so far"
         )
       })
+
+  /** The clicks on the picture that ask for its real size. */
+  private val fullSizeAsked = EventBus[FullSizePicture.Point]()
+
+  /** The picture open at its real size over the detail, if any. */
+  private val fullSize = Var(Option.empty[FullSizePicture.Shown])
+
+  /** What a click opens is what was on screen then: the job's picture while one
+    * is laid over the output, else the output. A tile finishing meanwhile does
+    * not fetch the whole file again.
+    */
+  private val openFullSize: Modifier[HtmlElement] =
+    fullSizeAsked.events
+      .withCurrentValueOf(picture.shownOutput, picture.jobPicture)
+      .map((at, output, job) =>
+        job
+          .map(made => FullSizePicture.Shown(made.fullSize, made.screen, at))
+          .orElse(
+            output.map(shown =>
+              FullSizePicture.Shown(
+                shown.url,
+                GenerationMediaViewer.previewUrl(shown),
+                at
+              )
+            )
+          )
+      ) --> fullSize
 
   private val parameters = GenerationParameters(
     generation,
@@ -375,7 +402,20 @@ class GenerationDetail(
   lazy val element: HtmlElement = div(
     cls := "modal is-active gallery-detail",
     ScrollLock.whileMounted,
-    documentEvents(_.onKeyDown).filter(_.key == "Escape") --> (_ => onClose()),
+    // Escape closes what is on top
+    documentEvents(_.onKeyDown).filter(_.key == "Escape") --> (_ =>
+      if (fullSize.now().isDefined) fullSize.set(None) else onClose()
+    ),
+    openFullSize,
+    child.maybe <-- fullSize.signal.map(
+      _.map(
+        FullSizePicture(
+          _,
+          picture.viewed.signal,
+          () => fullSize.set(None)
+        ).element
+      )
+    ),
     div(cls := "modal-background", onClick --> (_ => onClose())),
     div(
       cls := "modal-card",
@@ -445,7 +485,8 @@ class GenerationDetail(
               picture.drawnTiles,
               picture.jobPicture.map(_.map(_.screen)).distinct,
               picture.showTileGrid.signal,
-              picture.gridOffset
+              picture.gridOffset,
+              fullSizeAsked.emit
             ).element
           ),
           div(

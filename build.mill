@@ -117,61 +117,14 @@ object backend extends BaseScala with JavaAppPackagingModule {
     def mvnDeps: T[Seq[Dep]] = Seq(mvn"com.lihaoyi::utest:0.9.5")
   }
 
-  private def buildFrontend(
-      mode: String,
-      scalaJsDir: os.Path,
-      destDir: os.Path,
-  ): PathRef = {
-    if (!os.exists(os.pwd / "node_modules"))
-      os.proc("npm", "install").call(cwd = os.pwd, stdout = os.Inherit)
-    val distDir = destDir
-    os.proc(
-      "npm",
-      "run",
-      "build",
-      "--",
-      "--outDir",
-      destDir.toString,
-      "--emptyOutDir",
-    ).call(
-      cwd = os.pwd,
-      stdout = os.Inherit,
-      env = Map(
-        "SCALAJS_MODE" -> mode
-      ),
-    )
-
-    PathRef(destDir)
-  }
-
-  private def frontendDir = Task.Source(
-    Task.dest / ".." / "front-dist"
-  )
-
-  override def run(args: Task[Args]): Task.Command[Unit] = {
-    val newArgs = Task.Anon {
-      Task.log.info(s"Building frontend (fast) in ${frontendDir().path}")
-      buildFrontend("fast", frontend.fastLinkJS().dest.path, frontendDir().path)
-      args()
-    }
-    super.run(newArgs)
-  }
-
-  /** The optimised frontend, as a task of its own: the jar (so the universal
-    * stage) carries it. Built inside `universalMappings`, it reached the jar
-    * one build late, the jar's resources being taken before (found 2026-09-25).
+  /** The jar, so the universal stage, carries the optimised frontend; `run`
+    * serves the fast one instead.
     */
-  private def frontendBundle = Task {
-    Task.log.info(s"Building frontend (full) in ${Task.dest}")
-    buildFrontend("full", frontend.fullLinkJS().dest.path, Task.dest / "dist")
-  }
-
-  /** The jar with the optimised frontend; `run` serves the fast one instead. */
   override def jar: T[PathRef] = Task {
     val jar = Task.dest / "out.jar"
     mill.util.Jvm.createJar(
       jar,
-      (frontendBundle() +: localClasspath()).map(_.path).filter(os.exists),
+      (frontend.fullBundle() +: localClasspath()).map(_.path).filter(os.exists),
       manifest(),
     )
     PathRef(jar)
@@ -179,7 +132,7 @@ object backend extends BaseScala with JavaAppPackagingModule {
 
   /** `run` reads the fast frontend straight from its folder. */
   override def runClasspath: T[Seq[PathRef]] = Task {
-    frontendDir() +: super.runClasspath()
+    frontend.fastBundle() +: super.runClasspath()
   }
 
   override def resources: T[Seq[PathRef]] = Task {
@@ -219,6 +172,58 @@ object frontend extends BaseScalaJS {
     mvn"dev.frontroute::frontroute::0.19.1",
     mvn"com.softwaremill.sttp.tapir::tapir-sttp-client::$tapirV",
   )
+
+  private def packageJson = Task.Source(
+    BuildCtx.workspaceRoot / "package.json"
+  )
+  private def viteConfig = Task.Source(
+    BuildCtx.workspaceRoot / "vite.config.js"
+  )
+
+  /** What Vite bundles besides the linked Scala.js. */
+  private def pageSources = Task.Sources(
+    "index.html",
+    "main.js",
+    "app.css",
+    "styles",
+    "public",
+  )
+
+  /** Vite and Bulma, installed again only when `package.json` changes. */
+  private def nodeModules = Task {
+    os.copy.into(packageJson().path, Task.dest)
+    os.proc("npm", "install", "--no-audit", "--no-fund")
+      .call(cwd = Task.dest, stdout = os.Inherit)
+    PathRef(Task.dest / "node_modules")
+  }
+
+  /** The page the backend serves. Vite runs on a copy of its declared inputs,
+    * so that a file mill does not know of cannot end up in a cached page.
+    */
+  private def bundle(linked: Task[PathRef]) = Task.Anon {
+    val project = Task.dest / "project"
+    val page = Task.dest / "page"
+    os.makeDir.all(project / "frontend")
+    os.copy.into(packageJson().path, project)
+    os.copy.into(viteConfig().path, project)
+    pageSources().foreach(source =>
+      os.copy.into(source.path, project / "frontend")
+    )
+    os.symlink(project / "node_modules", nodeModules().path)
+    os.proc("npm", "run", "build", "--", "--outDir", page)
+      .call(
+        cwd = project,
+        stdout = os.Inherit,
+        env = Map("SCALAJS_DIR" -> linked().path.toString),
+      )
+    PathRef(page)
+  }
+
+  /** What `backend.run` serves. */
+  def fastBundle: T[PathRef] = Task(bundle(Task.Anon(fastLinkJS().dest))())
+
+  /** What the jar carries, through the full Scala.js linker. */
+  def fullBundle: T[PathRef] = Task(bundle(Task.Anon(fullLinkJS().dest))())
 }
 
 /** drift's own inference engine (`specs/42`): a separate JVM that drift

@@ -16,7 +16,7 @@ file in [`specs/`](specs/README.md).
 - A JDK, 25 or later (Ox runs on virtual threads)
 - [Mill](https://mill-build.org) — the version is pinned in `.mill-version`; the
   `./mill` wrapper fetches it
-- Node.js and npm, for the frontend build
+- Node.js (20.19 or later, or 22.12 or later) and npm, for the frontend build
 - [FFmpeg](https://ffmpeg.org), on the `PATH`, for videos: it makes the still
   drift shows for a video, whichever engine made it, and encodes the frames of
   the drift runner's video models (MiniMax H3, Wan 2.2, LTX 2.5) into the webm
@@ -33,9 +33,14 @@ file in [`specs/`](specs/README.md).
 This compiles the backend, builds the frontend and serves everything on
 `http://localhost:4321`. The port is fixed, so only one drift runs at a time.
 
+The page is bundled by Vite in a cached mill task, again only when the frontend,
+its styles, `package.json` or `vite.config.js` changed. mill installs the npm
+packages in its own folder, under `out/`.
+
 ## Frontend development
 
-For a faster loop, run the backend as above and, in two other terminals:
+For a faster loop, install the npm packages once with `npm install` (again when
+`package.json` changes), run the backend as above and, in two other terminals:
 
 ```sh
 ./mill -w frontend.fastLinkJS   # recompile Scala.js on change

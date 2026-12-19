@@ -1,7 +1,10 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
-import { compression } from 'vite-plugin-compression2';
+import { compression } from 'vite-plugin-compression2'
 
-const scalajsMode = process.env.SCALAJS_MODE || "fast";
+// The linked Scala.js: mill names its folder, the dev server reads the fast one.
+const scalajsDir = process.env.SCALAJS_DIR
+  || fileURLToPath(new URL('./out/frontend/fastLinkJS.dest', import.meta.url))
 
 export default defineConfig({
   root: 'frontend',
@@ -11,7 +14,8 @@ export default defineConfig({
     emptyOutDir: true,
   },
   plugins: [
-    compression({}),
+    // The only encoding the backend serves.
+    compression({ algorithms: ['gzip'] }),
   ],
   server: {
     port: 5173,
@@ -26,7 +30,7 @@ export default defineConfig({
     alias: [
       {
         find: /^scalajs:(.*)$/,
-        replacement: `/../out/frontend/${scalajsMode}LinkJS.dest/$1`
+        replacement: `${scalajsDir}/$1`
       }
     ]
   }

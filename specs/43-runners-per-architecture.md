@@ -113,8 +113,8 @@ configuration says which engine it runs on.
   (`SessionManager.runnerOf`).
 - **Packaging fix found on the way.** The universal stage's jar packed the
   frontend built by the previous `universalStage`. The jar's resources were
-  taken before `universalMappings` rebuilt it. Now `frontendBundle` is a task
-  of its own that the jar carries, and `run` serves the fast build from its
+  taken before `universalMappings` rebuilt it. Now `frontend.fullBundle` is a
+  task of its own that the jar carries, and `run` serves the fast build from its
   folder (`runClasspath`).
 
 ## Verified

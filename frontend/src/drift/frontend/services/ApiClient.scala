@@ -6,10 +6,10 @@ import scala.scalajs.concurrent.JSExecutionContext
 import scala.scalajs.js.JSConverters.*
 
 import com.raquo.laminar.api.L.*
-import sttp.client3.FetchBackend
+import sttp.client4.fetch.FetchBackend
 import sttp.model.Uri
 import sttp.tapir.PublicEndpoint
-import sttp.tapir.client.sttp.SttpClientInterpreter
+import sttp.tapir.client.sttp4.SttpClientInterpreter
 
 /** The single place the tapir/sttp wiring lives.
   *

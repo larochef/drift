@@ -12,7 +12,8 @@ import com.github.plokhotnyuk.jsoniter_scala.core.{
 }
 import com.github.plokhotnyuk.jsoniter_scala.macros.JsonCodecMaker
 import com.typesafe.scalalogging.StrictLogging
-import sttp.client3.{basicRequest, HttpURLConnectionBackend}
+import sttp.client4.{basicRequest, Request}
+import sttp.client4.httpurlconnection.HttpURLConnectionBackend
 import sttp.model.Uri
 import sttp.model.Uri.*
 
@@ -230,8 +231,8 @@ class CivitaiClient(token: () => Option[String] = () => None)
   }
 
   private def authorized(
-      request: sttp.client3.Request[Either[String, String], Any]
-  ): sttp.client3.Request[Either[String, String], Any] =
+      request: Request[Either[String, String]]
+  ): Request[Either[String, String]] =
     token().fold(request)(t => request.auth.bearer(t))
 
   /** A model with its versions and files, or why it could not be had: no such

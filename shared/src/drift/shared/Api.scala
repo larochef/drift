@@ -31,8 +31,7 @@ inline def storedRecord: CodecMakerConfig = CodecMakerConfig
   .withRequireDefaultFields(true)
 
 /** Every endpoint's `/api` prefix, which every file of the package builds on:
-  * Vite's dev proxy forwards nothing else, and the backend answers any other
-  * path with the page's shell.
+  * the backend answers any other path with the page's shell.
   */
 private[shared] val base = endpoint.in("api")
 

@@ -1,6 +1,6 @@
 //| mill-jvm-version: temurin:25
 //| mvnDeps:
-//| - "com.goyeau::mill-scalafix::0.6.0"
+//| - "com.goyeau::mill-scalafix::0.6.2"
 //| - "io.github.hoangmaihuy::mill-universal-packager::0.2.0"
 
 package build
@@ -13,9 +13,10 @@ import mill.api.BuildCtx
 import mill.scalalib.scalafmt.ScalafmtModule
 import os.SubPath
 
-val scalaV = "3.9.0"
-val tapirV = "1.13.32"
-val jsoniterV = "2.41.2" // last release built against Scala.js 1.21
+val scalaV = "3.10.1"
+val tapirV = "1.14.5"
+val jsoniterV = "2.45.0"
+val oxV = "1.1.3"
 
 trait BaseScala extends ScalaModule with ScalafmtModule with ScalafixModule {
   def scalaVersion: T[String] = scalaV
@@ -31,13 +32,25 @@ trait BaseScala extends ScalaModule with ScalafmtModule with ScalafixModule {
       "-rewrite",
       "-language:adhocExtensions",
       "-Wunused:imports,privates,locals,implicits",
-      "-Werror",
+      // Every warning is an error, by a rule rather than -Werror: scalafix's
+      // compile below turns it back. The exceptions come after it.
+      "-Wconf:any:e",
+      // Nearly everywhere drift catches Throwable, it releases memory or files
+      // and throws it again: that has to cover an OutOfMemoryError too.
+      "-Wconf:msg=Catching Throwable:s",
+      // ox's `sleep`, inlined here, calls a method Scala 3.10 deprecates.
+      "-Wconf:msg=method intWrapper in class LowPriorityImplicits:s",
     )
   }
+
+  // scalafix compiles the code to find what it fixes, unused imports among
+  // them: there, warnings must stay warnings.
+  override protected def semanticDbEnablePluginScalacOptions =
+    Task(super.semanticDbEnablePluginScalacOptions() :+ "-Wconf:any:w")
 }
 
 trait BaseScalaJS extends BaseScala with ScalaJSModule {
-  def scalaJSVersion = "1.22.0"
+  def scalaJSVersion = "1.23.0"
 }
 
 object shared extends Module {
@@ -146,35 +159,39 @@ object backend extends BaseScala with JavaAppPackagingModule {
   )
 
   def mvnDeps: T[Seq[Dep]] = Seq(
-    mvn"ch.qos.logback:logback-classic:1.6.4",
-    mvn"com.typesafe.scala-logging::scala-logging:3.9.6",
+    mvn"ch.qos.logback:logback-classic:1.6.10",
+    mvn"com.typesafe.scala-logging::scala-logging:4.0.0",
     mvn"com.softwaremill.sttp.tapir::tapir-files:$tapirV",
     mvn"com.softwaremill.sttp.tapir::tapir-netty-server-sync:$tapirV",
-    mvn"com.softwaremill.ox::core:1.0.8",
+    mvn"com.softwaremill.ox::core:$oxV",
     mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:$jsoniterV",
     // Entity migrations (specs/38) walk stored JSON whose shape no codec
     // describes any more, so they need an AST rather than a codec.
     mvn"com.lihaoyi::ujson:4.4.3",
-    mvn"com.softwaremill.sttp.client3::core:3.11.0",
+    mvn"com.softwaremill.sttp.client4::core:4.1.6",
     // Model cards and descriptions (specs/24): Markdown rendered and
     // strangers' HTML cleaned here, never in the page.
-    mvn"org.commonmark:commonmark:0.30.0",
-    mvn"org.commonmark:commonmark-ext-gfm-tables:0.30.0",
-    mvn"org.commonmark:commonmark-ext-autolink:0.30.0",
-    mvn"org.jsoup:jsoup:1.23.2",
+    mvn"org.commonmark:commonmark:0.33.0",
+    mvn"org.commonmark:commonmark-ext-gfm-tables:0.33.0",
+    mvn"org.commonmark:commonmark-ext-autolink:0.33.0",
+    mvn"org.jsoup:jsoup:1.24.1",
   )
 }
 
-object frontend extends BaseScalaJS {
+object frontend extends BaseScalaJS with NodeToolchain {
   def moduleDeps: Seq[JavaModule] = Seq(shared.js)
   def mvnDeps: T[Seq[Dep]] = Seq(
     mvn"com.raquo::laminar::17.2.1",
     mvn"dev.frontroute::frontroute::0.19.1",
-    mvn"com.softwaremill.sttp.tapir::tapir-sttp-client::$tapirV",
+    mvn"com.softwaremill.sttp.tapir::tapir-sttp-client4::$tapirV",
   )
 
   private def packageJson = Task.Source(
     BuildCtx.workspaceRoot / "package.json"
+  )
+  private def npmSources = Task.Sources(
+    BuildCtx.workspaceRoot / "package-lock.json",
+    BuildCtx.workspaceRoot / ".npmrc",
   )
   private def viteConfig = Task.Source(
     BuildCtx.workspaceRoot / "vite.config.js"
@@ -189,11 +206,15 @@ object frontend extends BaseScalaJS {
     "public",
   )
 
-  /** Vite and Bulma, installed again only when `package.json` changes. */
+  /** Vite, its plugin, Bulma and the font, as the lockfile says, installed again only
+    * when it or Node.js changes.
+    */
   private def nodeModules = Task {
-    os.copy.into(packageJson().path, Task.dest)
-    os.proc("npm", "install", "--no-audit", "--no-fund")
-      .call(cwd = Task.dest, stdout = os.Inherit)
+    (packageJson() +: npmSources()).foreach(source =>
+      os.copy.into(source.path, Task.dest)
+    )
+    os.proc(npmBinary(), "ci", "--no-audit", "--no-fund")
+      .call(cwd = Task.dest, env = nodeEnv(), stdout = os.Inherit)
     PathRef(Task.dest / "node_modules")
   }
 
@@ -210,11 +231,11 @@ object frontend extends BaseScalaJS {
       os.copy.into(source.path, project / "frontend")
     )
     os.symlink(project / "node_modules", nodeModules().path)
-    os.proc("npm", "run", "build", "--", "--outDir", page)
+    os.proc(npmBinary(), "run", "build", "--", "--outDir", page)
       .call(
         cwd = project,
         stdout = os.Inherit,
-        env = Map("SCALAJS_DIR" -> linked().path.toString),
+        env = nodeEnv() + ("SCALAJS_DIR" -> linked().path.toString),
       )
     PathRef(page)
   }
@@ -245,11 +266,11 @@ object runner extends BaseScala with RunnerJvm {
   def mvnDeps: T[Seq[Dep]] = Seq(
     mvn"com.lihaoyi::ujson:4.4.3",
     mvn"com.softwaremill.sttp.tapir::tapir-netty-server-sync:$tapirV",
-    mvn"com.softwaremill.ox::core:1.0.8",
+    mvn"com.softwaremill.ox::core:$oxV",
     // The server's libraries log through SLF4J; the runner's log is what it
     // prints itself, so theirs goes nowhere rather than to a warning that no
     // logger is bound.
-    mvn"org.slf4j:slf4j-nop:2.0.19",
+    mvn"org.slf4j:slf4j-nop:2.0.20",
   )
 
   /** The TheRock tree: `DRIFT_ROCM_ROOT`, else the newest stable gfx1151 build
@@ -337,7 +358,7 @@ object runner extends BaseScala with RunnerJvm {
 
     def mvnDeps: T[Seq[Dep]] = Seq(
       mvn"com.lihaoyi::utest:0.9.5",
-      mvn"ai.djl.huggingface:tokenizers:0.38.0",
+      mvn"ai.djl.huggingface:tokenizers:0.41.0",
     )
   }
 

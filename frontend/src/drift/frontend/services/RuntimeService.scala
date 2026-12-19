@@ -451,13 +451,12 @@ class RuntimeService(statusSocket: StatusSocketService) extends ServiceErrors {
         lastInstallPush = System.currentTimeMillis()
         applyInstalls(listing)
     },
-    // The fallback: while an install is running and the socket has said
-    // nothing about installs for as long as this poll's interval, the list is
-    // asked for over REST. An install moves only by push, so a socket that is
-    // not connected — a dev server not forwarding the upgrade, a connection
-    // dropped while the tab was away — froze the row on the state its POST
-    // answered with and left the runtime list unaware it had finished, until
-    // the page was reloaded. A pushing socket keeps
+    // The fallback: while an install is running and the socket has said nothing
+    // about installs for as long as this poll's interval, the list is asked for
+    // over REST. An install moves only by push, so a socket that is not
+    // connected — a connection dropped while the tab was away — froze the row
+    // on the state its POST answered with and left the runtime list unaware it
+    // had finished, until the page was reloaded. A pushing socket keeps
     // `lastInstallPush` fresh, so nothing is polled in the normal case.
     EventStream
       .periodic(RuntimeService.InstallPollMillis)

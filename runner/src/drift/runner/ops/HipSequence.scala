@@ -1,6 +1,6 @@
 package drift.runner.ops
 
-import drift.runner.native.KernelArgument.{F32, I32, Pointer}
+import drift.runner.native.KernelArgument.*
 import drift.runner.tensor.*
 
 import java.lang.foreign.*

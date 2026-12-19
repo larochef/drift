@@ -1,0 +1,105 @@
+package build
+
+import mill.*
+import mill.api.{BuildCtx, TaskCtx}
+
+import java.math.BigInteger
+import java.net.URI
+import java.security.{DigestInputStream, MessageDigest}
+import scala.util.Using
+
+/** Node.js and npm, at a version of the build's own: nothing to install on the
+  * machine. They are unpacked once in the user's cache, outside `out/`, so that
+  * neither a clean nor another output folder downloads them again.
+  */
+trait NodeToolchain extends Module {
+  def nodeVersion: T[String] = "26.15.1"
+
+  // a reference to the binary, so that the task runs again when the cache was
+  // emptied
+  private def nodeBinary: T[PathRef] = Task {
+    val node = NodeToolchain.installed(nodeVersion()) / "bin" / "node"
+    PathRef(node, quick = true).withRevalidateOnce
+  }
+
+  // npm, and the tools it launches, look for `node` on the PATH
+  def nodeEnv: Task[Map[String, String]] = Task.Anon {
+    val path = Task.env.getOrElse("PATH", "/usr/bin:/bin")
+    Map("PATH" -> s"${nodeBinary().path / os.up}:$path")
+  }
+
+  def npmBinary: Task[os.Path] =
+    Task.Anon(nodeBinary().path / os.up / "npm")
+
+  /** The build's npm, at the root of the repository, to update the lockfile:
+    * `frontend.npm install --package-lock-only`.
+    */
+  def npm(args: String*): Task.Command[Unit] = Task.Command {
+    os.proc(npmBinary(), args)
+      .call(
+        cwd = BuildCtx.workspaceRoot,
+        env = nodeEnv(),
+        stdin = os.Inherit,
+        stdout = os.Inherit,
+      )
+    ()
+  }
+}
+
+object NodeToolchain {
+  private def platform: String = {
+    val system = sys.props("os.name").toLowerCase match {
+      case "linux"                         => "linux"
+      case name if name.startsWith("mac") => "darwin"
+      case other                           => sys.error(s"No Node.js download for $other")
+    }
+    val processor = sys.props("os.arch") match {
+      case "amd64" | "x86_64"  => "x64"
+      case "aarch64" | "arm64" => "arm64"
+      case other               => sys.error(s"No Node.js download for $other")
+    }
+    s"$system-$processor"
+  }
+
+  private def installed(version: String)(using ctx: TaskCtx): os.Path = {
+    val name = s"node-v$version-$platform"
+    val cache = ctx.env
+      .get("XDG_CACHE_HOME")
+      .filter(_.nonEmpty)
+      .fold(os.home / ".cache")(os.Path(_)) / "mill" / "nodejs"
+    val home = cache / name
+    if (!os.exists(home / "bin" / "node")) {
+      os.makeDir.all(cache)
+      // unpacked aside, then moved at once: a build stopped halfway, or another
+      // one running beside it, never leaves half a Node.js
+      val staging = os.temp.dir(cache, prefix = s".$name-")
+      try {
+        download(version, s"$name.tar.gz", staging)
+        os.proc("tar", "-xzf", s"$name.tar.gz").call(cwd = staging)
+        if (!os.exists(home)) os.move(staging / name, home)
+      } finally os.remove.all(staging)
+    }
+    home
+  }
+
+  private def download(version: String, archive: String, folder: os.Path)(using
+      ctx: TaskCtx
+  ): Unit = {
+    val site = s"https://nodejs.org/dist/v$version"
+    ctx.log.info(s"Downloading $site/$archive")
+    val expected = Using
+      .resource(URI.create(s"$site/SHASUMS256.txt").toURL.openStream())(in =>
+        String(in.readAllBytes(), "UTF-8")
+      )
+      .linesIterator
+      .collectFirst { case s"$sum  $file" if file == archive => sum }
+      .getOrElse(sys.error(s"No checksum published for $archive"))
+    val digest = MessageDigest.getInstance("SHA-256")
+    Using.resource(
+      DigestInputStream(URI.create(s"$site/$archive").toURL.openStream(), digest)
+    )(in => os.write(folder / archive, in))
+    val actual = String.format("%064x", BigInteger(1, digest.digest()))
+    if (actual != expected)
+      sys.error(s"$archive does not match its published checksum")
+  }
+}

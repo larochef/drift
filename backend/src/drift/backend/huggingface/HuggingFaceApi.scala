@@ -7,7 +7,8 @@ import scala.util.control.NonFatal
 
 import com.github.plokhotnyuk.jsoniter_scala.core.readFromString
 import com.typesafe.scalalogging.Logger
-import sttp.client3.{basicRequest, HttpURLConnectionBackend}
+import sttp.client4.basicRequest
+import sttp.client4.httpurlconnection.HttpURLConnectionBackend
 import sttp.model.Uri.*
 
 /** HuggingFace's own calls: the search, a repository's files and its card.

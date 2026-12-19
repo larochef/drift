@@ -15,8 +15,9 @@ file in [`specs/`](specs/README.md).
 
 - A JDK, 25 or later (Ox runs on virtual threads)
 - [Mill](https://mill-build.org) — the version is pinned in `.mill-version`; the
-  `./mill` wrapper fetches it
-- Node.js (20.19 or later, or 22.12 or later) and npm, for the frontend build
+  `./mill` wrapper fetches it. Node.js and npm, for the frontend build, are
+  fetched too (`node.mill`), into `~/.cache/mill/nodejs`: nothing to install,
+  but a minimal Linux image may lack the `libatomic` they need
 - [FFmpeg](https://ffmpeg.org), on the `PATH`, for videos: it makes the still
   drift shows for a video, whichever engine made it, and encodes the frames of
   the drift runner's video models (MiniMax H3, Wan 2.2, LTX 2.5) into the webm
@@ -34,23 +35,13 @@ This compiles the backend, builds the frontend and serves everything on
 `http://localhost:4321`. The port is fixed, so only one drift runs at a time.
 
 The page is bundled by Vite in a cached mill task, again only when the frontend,
-its styles, `package.json` or `vite.config.js` changed. mill installs the npm
-packages in its own folder, under `out/`.
-
-## Frontend development
-
-For a faster loop, install the npm packages once with `npm install` (again when
-`package.json` changes), run the backend as above and, in two other terminals:
+its styles, the npm packages or `vite.config.js` changed. mill installs the
+packages of `package-lock.json` in its own folder, under `out/`. After a change
+to `package.json`, update the lockfile with:
 
 ```sh
-./mill -w frontend.fastLinkJS   # recompile Scala.js on change
-npm run dev                     # Vite dev server with live reload
+./mill frontend.npm install --package-lock-only
 ```
-
-Vite serves the frontend on `http://localhost:5173` and proxies `/api` to the
-backend on 4321, the status WebSocket included (`ws: true` — without it the app
-loads but nothing updates by itself). The Scala.js output is resolved through the `scalajs:` alias in
-`vite.config.js`.
 
 ## Building a distribution
 
@@ -95,7 +86,7 @@ build.mill   Mill build definition
 - **jsoniter-scala** — JSON codecs, on the wire and on disk
 - **Netty** (tapir's synchronous server) with **Ox** for structured concurrency
 - **Laminar** and **frontroute** — the Scala.js frontend
-- **Vite** — frontend dev server and bundler
+- **Vite** — frontend bundler
 - **commonmark** and **jsoup** — rendering model cards from the browsers
 
 ## Models and your responsibility

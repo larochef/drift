@@ -33,9 +33,6 @@ generations — so an idle app makes no requests.
   twice a second (`Flow.tick` + `mapStateful`) and sends only topics whose
   value changed. The managers' `list` methods sort, so equality means really
   unchanged.
-- The Vite dev server must proxy the upgrade (`ws: true` in `vite.config.js`):
-  without it the socket never connects behind `:5173` and every live update is
-  silently dead, which is how a finished runtime install kept showing as queued.
 - Frontend `services/StatusSocketService.scala`: a raw `dom.WebSocket` with a
   2-second reconnect loop hung off `onclose`, one typed `EventStream` per
   topic. Mounted once, by `AppShell`. Consuming services subscribe inside their

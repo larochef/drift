@@ -70,8 +70,90 @@ final case class DenseConfig(
     rmsEpsilon: Float,
     vocabulary: Int,
     queryScale: Float,
-    style: DenseStyle
+    style: DenseStyle,
+    /** YaRN's frequencies in place of RoPE's own (Ministral 3). */
+    yarn: Option[Yarn] = None
 )
+
+/** YaRN's RoPE (transformers' `_compute_yarn_parameters`), for a model trained
+  * on `originalContext` positions and stretched `factor` times: the pairs that
+  * turn more than `betaFast` times over the original context keep their
+  * frequency, those that turn less than `betaSlow` times have it divided by
+  * `factor`, and those between are blended — at every position, a short
+  * prompt's too. The cosines and sines are not scaled: `mscale` and
+  * `mscale_all_dim` are equal in the models read (`Yarn.of` refuses others).
+  */
+final case class Yarn(
+    factor: Double,
+    originalContext: Int,
+    betaFast: Double,
+    betaSlow: Double
+) {
+
+  /** Each pair's frequency, for heads of `dimensions` values. */
+  def frequencies(theta: Double, dimensions: Int): Array[Float] = {
+    def pairTurning(times: Double) =
+      dimensions * math.log(originalContext / (times * 2 * math.Pi)) /
+        (2 * math.log(theta))
+    val low = math.max(math.floor(pairTurning(betaFast)), 0.0)
+    val high =
+      math.min(math.ceil(pairTurning(betaSlow)), dimensions - 1.0) match {
+        case same if same == low => low + 0.001
+        case other               => other
+      }
+    Array.tabulate(dimensions / 2) { pair =>
+      val plain = math.pow(theta, -2.0 * pair / dimensions)
+      val stretched = math.min(math.max((pair - low) / (high - low), 0.0), 1.0)
+      (plain * (1 - stretched) + plain / factor * stretched).toFloat
+    }
+  }
+}
+
+object Yarn {
+
+  /** A GGUF's, when its RoPE is scaled by YaRN. */
+  def fromGguf(file: GgufFile, architecture: String): Option[Yarn] = {
+    def key(name: String) = s"$architecture.rope.scaling.$name"
+    def double(name: String, default: Double) =
+      if (file.metadata.contains(key(name))) file.double(key(name)) else default
+    Option.when(
+      file.metadata.contains(key("type")) && file.string(key("type")) == "yarn"
+    )(
+      Yarn(
+        file.double(key("factor")),
+        file.long(key("original_context_length")).toInt,
+        double("yarn_beta_fast", 32),
+        double("yarn_beta_slow", 1)
+      )
+    )
+  }
+
+  /** A `config.json`'s: in `rope_parameters`, or `rope_scaling` before
+    * transformers 5.
+    */
+  def fromHuggingFace(config: ModelConfig): Option[Yarn] =
+    Seq("rope_parameters", "rope_scaling")
+      .filter(config.has)
+      .map(config.section)
+      .find(section =>
+        Seq("rope_type", "type")
+          .exists(key => section.has(key) && section.string(key) == "yarn")
+      )
+      .map { section =>
+        def double(name: String, default: Double) =
+          if (section.has(name)) section.double(name) else default
+        if (double("mscale", 1) != double("mscale_all_dim", 0))
+          throw new FormatException(
+            s"${section.source}: a YaRN that scales the attention (mscale apart from mscale_all_dim) is not supported"
+          )
+        Yarn(
+          section.double("factor"),
+          section.int("original_max_position_embeddings"),
+          double("beta_fast", 32),
+          double("beta_slow", 1)
+        )
+      }
+}
 
 /** Qwen 3, dense (0.6B to 32B; the text encoder of Z-Image and Flux.2 Klein),
   * and Qwen3-VL's language model (the text encoder of Krea 2 and Qwen Image
@@ -224,10 +306,13 @@ object Gemma2Config {
 }
 
 /** Mistral Small 3.x's language model (the text encoder of FLUX.2 [dev]: 40
-  * layers of 5120, 32 query heads over 8 of 128, RoPE θ 10⁹): Llama's shape,
-  * pre-norm GQA attention without head norms and a SwiGLU MLP. Its GGUFs are
-  * llama.cpp's `llama`, whose q and k weights are permuted to rotate
-  * interleaved pairs; transformers' weights rotate halves.
+  * layers of 5120, 32 query heads over 8 of 128, RoPE θ 10⁹) and Ministral 3's
+  * (ERNIE-Image's: 26 layers of 3072, RoPE θ 10⁶ under YaRN; its queries are
+  * also scaled past the 16384 positions YaRN starts from, which no prompt
+  * reaches and is not done here): Llama's shape, pre-norm GQA attention without
+  * head norms and a SwiGLU MLP. Its GGUFs are llama.cpp's `llama`, whose q and
+  * k weights are permuted to rotate interleaved pairs; transformers' weights
+  * rotate halves.
   */
 object MistralConfig {
 
@@ -260,7 +345,8 @@ object MistralConfig {
         file.double(s"$architecture.attention.layer_norm_rms_epsilon").toFloat,
       vocabulary = vocabulary,
       queryScale = (1 / math.sqrt(headDimension)).toFloat,
-      style = DenseStyle.Mistral
+      style = DenseStyle.Mistral,
+      yarn = Yarn.fromGguf(file, architecture)
     )
   }
 
@@ -282,7 +368,48 @@ object MistralConfig {
       rmsEpsilon = config.double("rms_norm_eps").toFloat,
       vocabulary = config.int("vocab_size"),
       queryScale = (1 / math.sqrt(headDimension)).toFloat,
-      style = DenseStyle.Mistral
+      style = DenseStyle.Mistral,
+      yarn = Yarn.fromHuggingFace(config)
+    )
+  }
+
+  /** Ministral 3 3B's configuration, for a single file without its
+    * `config.json` (ComfyUI's): 32 query heads over 8 of 128.
+    */
+  def ministral3b(source: WeightSource, prefix: String): DenseConfig = {
+    val Seq(vocabulary, hidden) =
+      source
+        .shape(s"${prefix}embed_tokens.weight")
+        .dimensions
+        .map(_.toInt)
+    if (hidden != 3072)
+      throw new FormatException(
+        s"a Mistral of width $hidden without its config.json: only Ministral 3 3B (3072) is known"
+      )
+    DenseConfig(
+      layers = Iterator
+        .from(0)
+        .takeWhile(i =>
+          source.has(s"${prefix}layers.$i.input_layernorm.weight")
+        )
+        .size,
+      hidden = hidden,
+      intermediate = source
+        .shape(s"${prefix}layers.0.mlp.gate_proj.weight")
+        .dimensions
+        .head
+        .toInt,
+      heads = 32,
+      kvHeads = 8,
+      headDimension = 128,
+      ropeTheta = 1000000f,
+      ropeSections = RopeSections.Single,
+      ropeLayout = RopeLayout.Neox,
+      rmsEpsilon = 1e-5f,
+      vocabulary = vocabulary,
+      queryScale = (1 / math.sqrt(128)).toFloat,
+      style = DenseStyle.Mistral,
+      yarn = Some(Yarn(16, 16384, 32, 1))
     )
   }
 }
@@ -517,6 +644,24 @@ final class DenseDecoder private[models] (
     config.ropeLayout,
     config.ropeSections
   )
+
+  private val yarnFrequencies =
+    config.yarn.map(
+      _.frequencies(config.ropeTheta.toDouble, config.headDimension)
+    )
+
+  /** YaRN's cosines and sines at `positions` (`[tokens, headDimension / 2]`),
+    * the angles in float as transformers computes them.
+    */
+  private def yarnTables(positions: Array[Int]): Option[(Tensor, Tensor)] =
+    yarnFrequencies.map { frequencies =>
+      val angles = positions.flatMap(at => frequencies.map(at.toFloat * _))
+      val shape = Shape.of(positions.length, frequencies.length)
+      (
+        ops.fromFloats(shape, angles.map(a => math.cos(a.toDouble).toFloat)),
+        ops.fromFloats(shape, angles.map(a => math.sin(a.toDouble).toFloat))
+      )
+    }
 
   /** Layer `i`'s attention: the window on even layers when the style has one.
     */
@@ -803,7 +948,21 @@ final class DenseDecoder private[models] (
       positions.view(axes.toLong * tokens),
       sequence.positions(start, tokens, axes)
     )
-    locally {
+    val yarn =
+      if (yarnFrequencies.isEmpty) None
+      else yarnTables(sequence.positions(start, tokens, axes))
+    def turn(x: Tensor, out: Tensor): Unit = yarn match {
+      case Some((cosines, sines)) =>
+        ops.ropeTable(
+          x,
+          cosines,
+          sines,
+          out,
+          halves = config.ropeLayout == RopeLayout.Neox
+        )
+      case None => ops.rope(x, positions, rope, out)
+    }
+    try {
       def rows(t: Tensor) = t.rows(0, tokens)
       val x = rows(w.x)
       val normed = rows(w.normed)
@@ -851,8 +1010,8 @@ final class DenseDecoder private[models] (
           )
           val rotatedQueries = rows(w.rotatedQueries).view(tokens, heads, d)
           val rotatedKeys = rows(w.rotatedKeys).view(tokens, kvHeads, d)
-          ops.rope(q.view(tokens, heads, d), positions, rope, rotatedQueries)
-          ops.rope(k.view(tokens, kvHeads, d), positions, rope, rotatedKeys)
+          turn(q.view(tokens, heads, d), rotatedQueries)
+          turn(k.view(tokens, kvHeads, d), rotatedKeys)
           val cached = if (bidirectional) tokens else keys
           ops.cacheWrite(
             rotatedKeys.rows(0, cached),
@@ -935,7 +1094,11 @@ final class DenseDecoder private[models] (
           after(index + 1)
       }
       x
-    }
+    } finally
+      yarn.foreach { (cosines, sines) =>
+        ops.release(cosines)
+        ops.release(sines)
+      }
   }
 
   def close(): Unit = {
@@ -1025,8 +1188,15 @@ object Gemma2 {
 
 object Mistral {
 
-  /** Opens Mistral Small's language model from a GGUF, or from safetensors with
-    * their `config.json` (a Mistral 3's `text_config`).
+  /** Where a file keeps the language model: alone, in ComfyUI's whole Mistral
+    * 3, or in transformers' (4's names, then 5's).
+    */
+  private val Prefixes =
+    Seq("model.", "language_model.model.", "model.language_model.")
+
+  /** Opens the language model of a Mistral Small or a Ministral 3 from a GGUF,
+    * or from safetensors with their `config.json` (a Mistral 3's
+    * `text_config`), else as Ministral 3 3B (ComfyUI's single file).
     */
   def open(ops: Ops, path: java.nio.file.Path): DenseDecoder = {
     val source = WeightSource.open(ops, path)
@@ -1043,14 +1213,20 @@ object Mistral {
             DenseNames.Gguf
           )
         case None =>
-          val config = source.config.getOrElse(
-            throw new FormatException(s"no config.json beside $path")
-          )
+          val prefix = Prefixes
+            .find(p => source.has(s"${p}embed_tokens.weight"))
+            .getOrElse(
+              throw new FormatException(
+                s"$path holds no language model (model.embed_tokens.weight)"
+              )
+            )
           new DenseDecoder(
             ops,
             source,
-            MistralConfig.fromHuggingFace(config.text),
-            DenseNames.HuggingFace
+            source.config.fold(MistralConfig.ministral3b(source, prefix))(
+              config => MistralConfig.fromHuggingFace(config.text)
+            ),
+            DenseNames.huggingFace(prefix)
           )
       }
     } catch {

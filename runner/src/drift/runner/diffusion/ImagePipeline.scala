@@ -174,6 +174,20 @@ object ImagePipeline {
           files.tokenizer
         )
     ),
+    // reads the text encoder's own vocabulary, whether a GGUF or ComfyUI's file
+    Family(
+      "ERNIE-Image",
+      Seq("ernie-image"),
+      ErnieImageConfig.holds,
+      (ops, files) =>
+        new ErnieImagePipeline(
+          ops,
+          files.diffusionModel,
+          files.neededVae,
+          files.neededTextEncoder,
+          files.tokenizer
+        )
+    ),
     Family(
       "FLUX.2",
       Seq("flux2-klein", "flux2-dev"),

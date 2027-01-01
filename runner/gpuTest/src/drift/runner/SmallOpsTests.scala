@@ -447,6 +447,25 @@ object SmallOpsTests extends TestSuite {
         ops.toFloats(out)
       }
     }
+    test("RoPE with an angle per value (ERNIE-Image)") {
+      againstCpu(
+        Seq(Shape.of(37, 3, 128), Shape.of(1, 1, 64)),
+        Tolerance(1e-5, 1e-5)
+      ) { (ops, shape) =>
+        val Seq(tokens, _, d) = shape.dimensions
+        val angles = Array.tabulate((tokens * d).toInt)(i => i * 0.37)
+        def table(of: Double => Double) =
+          ops.fromFloats(Shape.of(tokens, d), angles.map(of(_).toFloat))
+        val out = ops.allocate(DType.F32, shape)
+        ops.ropeValues(
+          input(ops, shape, 1),
+          table(math.cos),
+          table(math.sin),
+          out
+        )
+        ops.toFloats(out)
+      }
+    }
     test("RoPE layouts, partial rotary and mRoPE") {
       val ropes = Seq(
         Rope(1e4f, 128, RopeLayout.Neox, RopeSections.Single),

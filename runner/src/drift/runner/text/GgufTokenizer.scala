@@ -13,12 +13,25 @@ import java.nio.file.Path
 object GgufTokenizer {
 
   /** What a pre-tokenizer name means: its regex, NFC or not, ignore_merges or
-    * not — each from the model family's `tokenizer.json`.
+    * not — each from the model family's `tokenizer.json` — and the token a text
+    * begins with when the file does not say (`add_bos_token`).
     */
   final case class PreTokenizer(
       regex: String,
       nfc: Boolean,
-      ignoreMerges: Boolean
+      ignoreMerges: Boolean,
+      beginning: Option[String] = None
+  )
+
+  // Mistral's Tekken (Mistral Small 3.x, Nemo): `mistral_common`'s pattern,
+  // which llama.cpp and sd-cpp use too (the published tokenizer.json files
+  // carry an older, wrong one); tiktoken's rule takes a whole word in the
+  // vocabulary
+  private val Tekken = PreTokenizer(
+    """[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+""",
+    nfc = false,
+    ignoreMerges = true,
+    beginning = Some("<s>")
   )
 
   val PreTokenizers: Map[String, PreTokenizer] = Map(
@@ -41,15 +54,9 @@ object GgufTokenizer {
       nfc = false,
       ignoreMerges = true
     ),
-    // Mistral's Tekken (Mistral Small 3.x, Nemo): `mistral_common`'s pattern,
-    // which llama.cpp and sd-cpp use too (the published tokenizer.json files
-    // carry an older, wrong one); tiktoken's rule takes a whole word in the
-    // vocabulary
-    "tekken" -> PreTokenizer(
-      """[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+""",
-      nfc = false,
-      ignoreMerges = true
-    ),
+    "tekken" -> Tekken,
+    // the name llama.cpp's converter gives some Ministral 3 files
+    "pixtral" -> Tekken,
     // gpt-oss (o200k)
     "gpt-4o" -> PreTokenizer(
       """[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+""",
@@ -92,7 +99,7 @@ object GgufTokenizer {
       (pair.substring(0, space), pair.substring(space + 1))
     }
     val model = gguf.string("tokenizer.ggml.model")
-    val (pieces, nfc) = model match {
+    val (pieces, nfc, defaultBeginning) = model match {
       case "gpt2" =>
         val name = gguf.string("tokenizer.ggml.pre")
         val pre = PreTokenizers.getOrElse(
@@ -104,9 +111,10 @@ object GgufTokenizer {
             TokenizerJson.compile(pre.regex),
             pre.ignoreMerges
           ),
-          pre.nfc
+          pre.nfc,
+          pre.beginning
         )
-      case "gemma4" => (Pieces.CharactersWithByteFallback, false)
+      case "gemma4" => (Pieces.CharactersWithByteFallback, false, None)
       case other    => fail(s"tokenizer model '$other' is not supported")
     }
     val added = types.zipWithIndex.collect {
@@ -118,9 +126,16 @@ object GgufTokenizer {
     val addBos = model == "gemma4" ||
       gguf.metadata
         .get("tokenizer.ggml.add_bos_token")
-        .contains(GgufValue.Bool(true))
-    val beginning =
-      Option.when(addBos)(gguf.long("tokenizer.ggml.bos_token_id").toInt)
+        .fold(defaultBeginning.isDefined)(_ == GgufValue.Bool(true))
+    val beginning = Option.when(addBos)(
+      if (gguf.metadata.contains("tokenizer.ggml.bos_token_id"))
+        gguf.long("tokenizer.ggml.bos_token_id").toInt
+      else
+        defaultBeginning
+          .map(tokens.indexOf(_))
+          .filter(_ >= 0)
+          .getOrElse(fail("no tokenizer.ggml.bos_token_id"))
+    )
     new Tokenizer(
       tokens,
       Tokenizers.bpe(tokens, merges, fail),

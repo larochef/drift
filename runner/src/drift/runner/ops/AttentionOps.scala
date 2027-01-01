@@ -39,6 +39,15 @@ trait AttentionOps { this: Ops =>
       halves: Boolean = false
   ): Unit
 
+  /** ERNIE-Image's rotary embedding, no rotation strictly speaking: `ropeTable`
+    * with `halves`, but each value turns by an angle of its own, so the two
+    * values of a pair may differ in theirs. Of token `t`, value `m < D / 2` of
+    * every head becomes `x[m] cos[t, m] − x[m + D / 2] sin[t, m]`, and value
+    * `n = m + D / 2` becomes `x[n] cos[t, n] + x[m] sin[t, n]`. `x` and `out`
+    * `[tokens, heads, D]`, the tables `[tokens, D]`.
+    */
+  def ropeValues(x: Tensor, cosines: Tensor, sines: Tensor, out: Tensor): Unit
+
   /** Rotary embedding of `x` `[tokens, heads, headDimension]`; `positions` is
     * I32 `[tokens]`, or `[3, tokens]` for mRoPE.
     */
@@ -195,6 +204,28 @@ private[ops] trait AttentionChecks extends CommonChecks {
       s"ropeTable: tables ${cosines.shape}, ${sines.shape} for ${x.shape}"
     )
     (tokens, heads, d, pairs, perHead)
+  }
+
+  /** Returns `(tokens, heads, D)`. */
+  def checkRopeValues(
+      x: Tensor,
+      cosines: Tensor,
+      sines: Tensor,
+      out: Tensor
+  ): (Int, Int, Int) = {
+    checkElementwise("ropeValues", x, out)
+    requireF32("ropeValues", cosines, sines)
+    require(
+      x.shape.rank == 3,
+      s"ropeValues takes [tokens, heads, D], not ${x.shape}"
+    )
+    val Seq(tokens, heads, d) = x.shape.dimensions.map(_.toInt)
+    require(
+      d % 2 == 0 && cosines.shape == Shape.of(tokens, d) &&
+        sines.shape == cosines.shape,
+      s"ropeValues: tables ${cosines.shape}, ${sines.shape} for ${x.shape}"
+    )
+    (tokens, heads, d)
   }
 
   /** Returns `(S, B, heads, kvHeads, D)`. */

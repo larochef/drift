@@ -70,6 +70,27 @@ private[ops] trait HipAttention extends HipBase {
     )
   }
 
+  def ropeValues(
+      x: Tensor,
+      cosines: Tensor,
+      sines: Tensor,
+      out: Tensor
+  ): Unit = {
+    val (tokens, heads, d) = Ops.checkRopeValues(x, cosines, sines, out)
+    launch(
+      kernel(ropeKernels, "rope_values_f32"),
+      (x.shape.elementCount + 255) / 256,
+      256,
+      Pointer(pointer(x)),
+      Pointer(pointer(cosines)),
+      Pointer(pointer(sines)),
+      Pointer(pointer(out)),
+      I32(tokens),
+      I32(heads),
+      I32(d)
+    )
+  }
+
   /** `rope_f32`'s four section sizes. */
   private def ropeSections(rope: Rope): Seq[Int] = rope.sections match {
     case RopeSections.Single               => Seq(0, 0, 0, 0)

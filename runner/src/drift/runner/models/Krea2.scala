@@ -6,7 +6,6 @@ import drift.runner.ops.*
 import drift.runner.tensor.*
 import drift.runner.weights.WeightSource
 
-import java.lang.foreign.MemorySegment
 import java.nio.file.Path
 
 /** Krea 2's transformer, read off its weights: `hidden` wide, `blocks` deep,
@@ -147,10 +146,7 @@ final class Krea2 private (ops: Ops, source: WeightSource)
     * delta added when one targets it).
     */
   private val projectorBase: Array[Float] =
-    source("txtfusion.projector.weight").dtype.decode(
-      MemorySegment.ofArray(weights.hostBytes("txtfusion.projector.weight")),
-      c.textLayers
-    )
+    weights.hostFloats("txtfusion.projector.weight")
   private var projector: Array[Float] = projectorBase
   private val textNorm = floats("txtmlp.0.scale", c.textWidth)
   private val textIn = affineLayer("txtmlp.1", c.hidden)

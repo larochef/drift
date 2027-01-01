@@ -53,3 +53,16 @@ extern "C" __global__ void rope_table_halves_f32(const float* x, const float* co
   const float a = x[index - d + m], b = x[index - d + m + pairs];
   out[index] = d < pairs ? a * c - b * s : b * c + a * s;
 }
+
+// As rope_table_halves_f32 over the whole head, but each value turns by its own
+// angle, cosines[t][d] and sines[t][d] (tables [tokens, head_dim]): ERNIE-Image
+// gives the two values of a pair different ones.
+extern "C" __global__ void rope_values_f32(const float* x, const float* cosines, const float* sines, float* out,
+                                           int tokens, int heads, int head_dim) {
+  const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= (long long)tokens * heads * head_dim) return;
+  const int d = index % head_dim, half = head_dim / 2;
+  const long long at = index / ((long long)heads * head_dim) * head_dim + d;
+  const float c = cosines[at], s = sines[at];
+  out[index] = d < half ? x[index] * c - x[index + half] * s : x[index] * c + x[index - half] * s;
+}

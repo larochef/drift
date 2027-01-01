@@ -211,9 +211,10 @@
       "PaddlePaddle/ERNIE-Image@master"
     ],
     "sizeMultiple": 16,
-    "modelKind": null,
+    "modelKind": "ernie-image",
     "runners": [
-      "SdCpp"
+      "SdCpp",
+      "DriftRunner"
     ]
   },
   {

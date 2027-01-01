@@ -1,7 +1,7 @@
 package drift.runner.diffusion
 
 import drift.protocol.RunnerModelKinds
-import drift.runner.Fixtures
+import drift.runner.{Fixtures, GeneratedWeights, TinyErnieImageCase}
 import drift.runner.ops.CpuOps
 import drift.runner.weights.WeightSource
 
@@ -41,6 +41,16 @@ object FamiliesTests extends TestSuite {
       )
       val found = expected.map((fixture, _) => fixture -> familyOf(fixture))
       assert(found == expected.map((fixture, name) => fixture -> Some(name)))
+    }
+    test("ERNIE-Image, from weights made for the test") {
+      val found = GeneratedWeights.inFolder { folder =>
+        val file = folder.resolve("model.safetensors")
+        TinyErnieImageCase.writeTransformer(file)
+        val ops = new CpuOps
+        try Pipeline.familyOf(ops, file).map(_.name)
+        finally ops.close()
+      }
+      assert(found == Some("ERNIE-Image"))
     }
     test("Mage-Flow's blocks on other latent channels are not Mage-Flow") {
       // The tiny model's latents are narrower than the released one's, as the

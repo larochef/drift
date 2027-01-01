@@ -108,17 +108,22 @@ final class HybridWeights(
   /** A whole tensor decoded to floats on the host, for weights transformed at
     * load.
     */
-  def hostFloats(name: String): Array[Float] = {
-    val tensor = source(name)
-    tensor.dtype.decode(
-      MemorySegment.ofArray(hostBytes(name)),
-      tensor.shape.elementCount.toInt
-    )
-  }
+  def hostFloats(name: String): Array[Float] =
+    source
+      .shape(name)
+      .dimensions
+      .headOption
+      .fold(source.hostValues(name))(rows =>
+        source.hostRows(name, 0, rows.toInt)
+      )
 
-  /** A tensor's bytes on the host, for weights transformed at load. */
+  /** A tensor's bytes on the host, for weights transformed at load, in the type
+    * `source` gives it: the file's, but BF16 for fp8 E4M3.
+    */
   def hostBytes(name: String): Array[Byte] =
-    source.bytes(name).toArray(JAVA_BYTE)
+    if (source.storedAs(name) != DType.F8E4M3)
+      source.bytes(name).toArray(JAVA_BYTE)
+    else Bf16.bytes(hostFloats(name))
 
   def upload(dtype: DType, shape: Shape, bytes: Array[Byte]): Tensor =
     keep(ops.fromBytes(dtype, shape, bytes))
@@ -134,16 +139,7 @@ final class HybridWeights(
     val name = if (gguf) ggufName else huggingFaceName
     val stored = source(name)
     if (stored.dtype == DType.F32) stored.view(shape.dimensions*)
-    else
-      keep(
-        ops.fromFloats(
-          shape,
-          stored.dtype.decode(
-            MemorySegment.ofArray(hostBytes(name)),
-            shape.elementCount.toInt
-          )
-        )
-      )
+    else keep(ops.fromFloats(shape, hostFloats(name)))
   }
 
   /** Experts' weights as one `[experts, N, K]`: a GGUF holds them so;

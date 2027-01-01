@@ -44,8 +44,8 @@ private[ops] trait CpuLinear extends CpuBase {
     val (m, n, k) = Ops.checkLinear(x, weight, out)
     val (input, weights, target) = (segment(x), segment(weight), segment(out))
     val rowBytes = weight.dtype.byteSize(k)
-    var row = 0L
-    while (row < n) {
+    eachRow(n.toInt) { at =>
+      val row = at.toLong
       val decoded =
         if (ConvRot.stored(weight.dtype)) rotatedRows(weight, row, 1)
         else
@@ -65,7 +65,6 @@ private[ops] trait CpuLinear extends CpuBase {
         target.setAtIndex(JAVA_FLOAT, sample * n + row, sum.toFloat)
         sample += 1
       }
-      row += 1
     }
   }
 }

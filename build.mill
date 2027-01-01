@@ -322,32 +322,62 @@ object runner extends BaseScala with RunnerJvm {
 
   /** One code object per `.hip` file, served as the resource
     * `kernels/<name>.hsaco`. Without a TheRock tree there are none, and drift
-    * does not install a runner built so.
+    * does not install a runner built so. A kernel is compiled again only when
+    * its source, a header or the TheRock tree changes: `matvec` takes over a
+    * minute, the others a few seconds together.
     */
-  private def kernels = Task {
-    val out = Task.dest / "kernels"
-    os.makeDir.all(out)
-    val sources = os.list(kernelSources().path).filter(_.ext == "hip")
-    rocmRootOption().map(os.Path(_)) match {
-      case None =>
-        Task.log.warn("no TheRock tree: the runner's kernels are not built")
-      case Some(root) =>
-        sources.foreach { source =>
-          os.proc(
-            root / "bin" / "hipcc",
-            "--genco",
-            "--offload-arch=gfx1151",
-            "-O3",
-            "-std=c++20",
-            source,
-            "-o",
-            out / s"${source.baseName}.hsaco",
-          ).call(env =
-            Map("ROCM_PATH" -> root.toString, "HIP_PATH" -> root.toString)
-          )
+  private def kernels = Task(persistent = true) {
+    val resources = Task.dest / "resources"
+    val out = resources / "kernels"
+    val keys = Task.dest / "keys"
+    Seq(out, keys).foreach(os.makeDir.all(_))
+    val files = os.list(kernelSources().path)
+    val sources = files.filter(_.ext == "hip")
+    val headers = files.filter(_.ext == "h")
+    val root = rocmRootOption().map(os.Path(_))
+    if (root.isEmpty)
+      Task.log.warn("no TheRock tree: the runner's kernels are not built")
+    val names = if (root.isEmpty) Nil else sources.map(_.baseName)
+    (os.list(out) ++ os.list(keys))
+      .filterNot(file => names.contains(file.baseName))
+      .foreach(os.remove(_))
+    val compiled = root.toSeq.flatMap { root =>
+      sources.flatMap { source =>
+        val command = Seq(
+          (root / "bin" / "hipcc").toString,
+          "--genco",
+          "--offload-arch=gfx1151",
+          "-O3",
+          "-std=c++20",
+          source.toString,
+          "-o",
+          (out / s"${source.baseName}.hsaco").toString
+        )
+        val key = (command ++ (source +: headers).map(file =>
+          s"${file.last}\n${os.read(file)}"
+        )).mkString("\n")
+        val keyFile = keys / s"${source.baseName}.key"
+        val current = os.exists(out / s"${source.baseName}.hsaco") &&
+          os.exists(keyFile) && os.read(keyFile) == key
+        Option.when(!current) {
+          os.remove(keyFile)
+          Task.fork.async(
+            Task.dest / "work" / source.baseName,
+            source.baseName,
+            s"kernel ${source.baseName}"
+          ) { _ =>
+            os.proc(command)
+              .call(env =
+                Map("ROCM_PATH" -> root.toString, "HIP_PATH" -> root.toString)
+              )
+            // last: a compilation cut short leaves no key
+            os.write.over(keyFile, key)
+          }
         }
+      }
     }
-    PathRef(Task.dest)
+    Task.fork.awaitAll(compiled)
+    PathRef(resources)
   }
 
   override def resources: T[Seq[PathRef]] = Task {

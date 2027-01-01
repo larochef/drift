@@ -79,9 +79,9 @@ answers follow the exact maths more closely than llama.cpp's: the model's
 inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
 8-bit inputs as in the fork that made the format.
 
-- **Images: Krea 2, FLUX 3 Image Klein, MOSS-Image, MiniMax-H3-Image, FLUX.2 [klein] and [dev], Qwen Image 2.1, HiDream O1,
+- **Images: Krea 2, FLUX 3 Image Klein, MOSS-Image, ERNIE-Image, MiniMax-H3-Image, FLUX.2 [klein] and [dev], Qwen Image 2.1, HiDream O1,
   Mage-Flow, Nucleus-Image, LLaDA-Image, GRN and PiD; video: MiniMax H3, Wan 2.2 A14B and LTX 2.5.** A second runtime, **drift runner, images (gfx1151)**, runs Krea 2,
-  FLUX 3 Image Klein, MOSS-Image, MiniMax-H3-Image, FLUX.2 [klein] 9B, FLUX.2 [dev], Qwen Image 2.1, HiDream O1, Mage-Flow, Nucleus-Image, LLaDA-Image, GRN, PiD 1.5,
+  FLUX 3 Image Klein, MOSS-Image, ERNIE-Image, MiniMax-H3-Image, FLUX.2 [klein] 9B, FLUX.2 [dev], Qwen Image 2.1, HiDream O1, Mage-Flow, Nucleus-Image, LLaDA-Image, GRN, PiD 1.5,
   MiniMax H3, Wan 2.2 14B and LTX 2.5 configurations in
   place of sd-cpp: pick
   it in the launch control. It tells them apart by the checkpoint, and reads
@@ -107,6 +107,12 @@ inputs are never rounded to 8 bits, except for ROCmFP4 weights, which meet
     is 5 unless `--flow-shift` gives another; with CFG the negative prompt
     runs without block 22, as OpenMOSS's pipeline does. Its text encoder is
     Qwen3.5-9B and its VAE FLUX.2's.
+  - **ERNIE-Image** (Turbo at 8 steps without CFG, the full checkpoint at 50
+    steps and CFG 4 to 5) does text to image, img2img with a mask and LoRAs
+    (diffusers' or kohya's names). It takes no reference images. The shift is
+    4 unless `--flow-shift` gives another. Its text encoder is Ministral 3
+    3B, as a GGUF or as ComfyUI's safetensors, and its VAE FLUX.2's. Baidu's
+    prompt enhancer is not run.
   - **MiniMax-H3-Image** (6 distilled steps at CFG 1) does text to image,
     edits with up to 16 reference images, which the prompt names
     `<Picture 1>`, `<Picture 2>` and so on in the order given, img2img with

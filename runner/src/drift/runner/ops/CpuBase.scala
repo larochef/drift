@@ -4,6 +4,7 @@ import drift.runner.tensor.*
 
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.*
+import java.util.stream.IntStream
 
 /** What every part of the reference backend builds on: the arena its tensors
   * live in, their segments, and the loops over values and rows.
@@ -13,6 +14,13 @@ private[ops] trait CpuBase extends Ops {
   protected val arena = Arena.ofShared()
 
   def name: String = "cpu"
+
+  /** `f(0)` to `f(count − 1)`, over the processor's cores: for the operations
+    * whose every row is written from the inputs alone, so that the order cannot
+    * change a value.
+    */
+  protected def eachRow(count: Int)(f: Int => Unit): Unit =
+    IntStream.range(0, count).parallel().forEach(row => f(row))
 
   /** `out(i) = f(i)` over every element. */
   protected def fill(out: Tensor)(f: Long => Double): Unit = {

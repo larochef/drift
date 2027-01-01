@@ -23,44 +23,53 @@ private[ops] trait CpuConvolution extends CpuBase {
       if (i < 0) -i else if (i >= size) 2 * size - 2 - i else i
     val pad = if (stride == 1) 1 else 0
     val outWidth = width / stride
-    val input = reader(x)
+    val input = segment(x)
     val kernel =
       weight.dtype.decode(segment(weight), weight.shape.elementCount.toInt)
     val biases = reader(bias)
     val target = segment(out)
-    for {
-      y <- 0 until height / stride
-      xx <- 0 until outWidth
-      o <- 0 until outChannels
-    } {
-      var sum = biases(o)
-      for {
-        c <- 0 until in
-        ky <- 0 until 3
-        kx <- 0 until 3
-      } {
-        val (sy, sx) =
-          if (replicate)
-            (
-              math.min(math.max(y * stride + ky - pad, 0), height - 1),
-              math.min(math.max(xx * stride + kx - pad, 0), width - 1)
-            )
-          else if (reflect)
-            (
-              reflected(y * stride + ky - pad, height),
-              reflected(xx * stride + kx - pad, width)
-            )
-          else (y * stride + ky - pad, xx * stride + kx - pad)
-        if (sy >= 0 && sy < height && sx >= 0 && sx < width)
-          sum += kernel((o * in + c) * 9 + ky * 3 + kx) * input(
-            (sy.toLong * width + sx) * in + c
+    // a tap's row or column in the input; outside it when the pad is zeros
+    def source(i: Int, size: Int) =
+      if (replicate) math.min(math.max(i, 0), size - 1)
+      else if (reflect) reflected(i, size)
+      else i
+    eachRow(height / stride) { y =>
+      // where each of the 9 taps reads its first channel, −1 outside the input
+      val taps = new Array[Long](9)
+      for (xx <- 0 until outWidth) {
+        for {
+          ky <- 0 until 3
+          kx <- 0 until 3
+        } {
+          val sy = source(y * stride + ky - pad, height)
+          val sx = source(xx * stride + kx - pad, width)
+          taps(ky * 3 + kx) =
+            if (sy >= 0 && sy < height && sx >= 0 && sx < width)
+              (sy.toLong * width + sx) * in
+            else -1
+        }
+        var o = 0
+        while (o < outChannels) {
+          var sum = biases(o)
+          var c = 0
+          while (c < in) {
+            var tap = 0
+            while (tap < 9) {
+              if (taps(tap) >= 0)
+                sum += kernel((o * in + c) * 9 + tap).toDouble *
+                  input.getAtIndex(JAVA_FLOAT, taps(tap) + c)
+              tap += 1
+            }
+            c += 1
+          }
+          target.setAtIndex(
+            JAVA_FLOAT,
+            (y.toLong * outWidth + xx) * outChannels + o,
+            sum.toFloat
           )
+          o += 1
+        }
       }
-      target.setAtIndex(
-        JAVA_FLOAT,
-        (y.toLong * outWidth + xx) * outChannels + o,
-        sum.toFloat
-      )
     }
   }
 

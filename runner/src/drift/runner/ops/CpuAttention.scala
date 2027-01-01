@@ -86,6 +86,24 @@ private[ops] trait CpuAttention extends CpuBase {
     }
   }
 
+  def ropeValues(
+      x: Tensor,
+      cosines: Tensor,
+      sines: Tensor,
+      out: Tensor
+  ): Unit = {
+    val (_, heads, d) = Ops.checkRopeValues(x, cosines, sines, out)
+    val (input, cosAt, sinAt) = (reader(x), reader(cosines), reader(sines))
+    val half = d / 2
+    fill(out) { index =>
+      val value = (index % d).toInt
+      val at = index / (heads.toLong * d) * d + value
+      if (value < half)
+        input(index) * cosAt(at) - input(index + half) * sinAt(at)
+      else input(index) * cosAt(at) + input(index - half) * sinAt(at)
+    }
+  }
+
   /** The angle is computed in float, as transformers does (`inv_freq` in
     * float32, then `position × inv_freq`), and turned in double.
     */
@@ -247,27 +265,28 @@ private[ops] trait CpuAttention extends CpuBase {
       java.lang.Float
         .float16ToFloat(pool.getAtIndex(JAVA_SHORT, index))
         .toDouble
-    for {
-      t <- 0 until tokens
-      head <- 0 until qHeads
-    } {
+    eachRow(tokens * qHeads) { row =>
+      val (t, head) = (row / qHeads, row % qHeads)
       val kvHead = head / group
       val position = queryStart + t
       val queryAt = (t.toLong * qHeads + head) * dimension
-      val visible = (0 until keyCount).filter { key =>
-        (!attention.causal || key <= position) && attention.window.forall(w =>
-          key > position - w
-        ) && chosen.forall((s, bits, words) =>
+      val visible = Array.range(0, keyCount).filter { key =>
+        (!attention.causal || key <= position) && attention.window
+          .forall(w => key > position - w) && chosen.forall((s, bits, words) =>
           s.sees(i => bits.getAtIndex(JAVA_INT, t * words + i), position, key)
         )
       }
-      val scores = visible.map { key =>
-        val dot = (0 until dimension).map { d =>
-          query(queryAt + d) * half(
-            keys,
-            cacheIndices(cache, table, key, kvHead, d)._1
-          )
-        }.sum
+      // where each visible key starts in its pool, and its value: a key's
+      // dimensions follow each other, a value's are a page apart
+      val starts = visible.map(cacheIndices(cache, table, _, kvHead, 0))
+      val (keyAt, valueAt) = (starts.map(_._1), starts.map(_._2))
+      val scores = keyAt.map { start =>
+        var dot = 0.0
+        var d = 0
+        while (d < dimension) {
+          dot += query(queryAt + d) * half(keys, start + d)
+          d += 1
+        }
         val score = dot * attention.scale
         attention.softcap.fold(score)(cap => cap * math.tanh(score / cap))
       }
@@ -276,12 +295,15 @@ private[ops] trait CpuAttention extends CpuBase {
       val weights = scores.map(s => math.exp(s - largest))
       val total = weights.sum + sink.fold(0.0)(s => math.exp(s - largest))
       (0 until dimension).foreach { d =>
-        val sum = visible.indices.map { i =>
-          weights(i) * half(
+        var sum = 0.0
+        var i = 0
+        while (i < valueAt.length) {
+          sum += weights(i) * half(
             values,
-            cacheIndices(cache, table, visible(i), kvHead, d)._2
+            valueAt(i) + d.toLong * cache.pageSize
           )
-        }.sum
+          i += 1
+        }
         target.setAtIndex(
           JAVA_FLOAT,
           queryAt + d,

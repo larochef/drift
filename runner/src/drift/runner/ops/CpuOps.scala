@@ -1,8 +1,10 @@
 package drift.runner.ops
 
-/** The reference backend: plain loops, accumulating in `Double`. Slow on
-  * purpose; it is what every kernel is checked against, so it stays simple
-  * enough to be read as the maths.
+/** The reference backend: plain loops, accumulating in `Double`. It is what
+  * every kernel is checked against, so it stays simple enough to be read as the
+  * maths. Three operations take nearly all of the tests' time, the 3 × 3
+  * convolution, the attention and the linear: their inner loops allocate
+  * nothing, and their rows go over the cores (`eachRow`).
   */
 final class CpuOps
     extends CpuBase

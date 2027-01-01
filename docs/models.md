@@ -31,7 +31,7 @@ An architecture also says which **runners** can run it. Its tool's own engine
 own engine. The form offers that only for a **model kind** the installed drift
 runner runs. The kind is what the model is: the GGUF's `general.architecture`
 for a chat model (`qwen35`, `qwen35moe`, `qwen4exp`), the family for an image
-model (`krea2`, `flux3-klein`, `moss-image`, `minimax-h3-image`, `flux2-klein`, `flux2-dev`). The built-ins say theirs; on your own
+model (`krea2`, `flux3-klein`, `moss-image`, `ernie-image`, `minimax-h3-image`, `flux2-klein`, `flux2-dev`). The built-ins say theirs; on your own
 architectures, fill it in.
 
 ## Models

@@ -1,6 +1,6 @@
 # 42 — drift runner: an inference engine for Strix Halo
 
-**Status:** partial — steps 1 to 9 done: drift can launch the runner on Qwen 3 and Qwen 3.6 35B-A3B, with MTP drafting and a prefix cache; step 11's image vision done (Qwen 3.6, Qwen 3.8 Flash Next, Qwen Image 2.1 editing); Qwen 3.8 27B (dense) chats; Qwen 4 35B-A3B chats as llama.cpp writes it, with Qwen Sparse Attention past the indexer's budget (run live against llama.cpp: same answers, about 25 % slower); HiDream O1 (which also reads reference images), Mage-Flow (Turbo, Edit Turbo), Nucleus-Image, LLaDA-Image, GRN, FLUX 3 Image Klein, MOSS-Image and MiniMax-H3-Image draw (the last also edits); step 14's MiniMax H3, Wan 2.2 A14B and LTX 2.5 make videos (H3 and LTX with their soundtracks), with LoRAs and image inputs (H3 also guides and a ControlNet, its references built but broken live; LTX guides); groom each later step before building it
+**Status:** partial — steps 1 to 9 done: drift can launch the runner on Qwen 3 and Qwen 3.6 35B-A3B, with MTP drafting and a prefix cache; step 11's image vision done (Qwen 3.6, Qwen 3.8 Flash Next, Qwen Image 2.1 editing); Qwen 3.8 27B (dense) chats; Qwen 4 35B-A3B chats as llama.cpp writes it, with Qwen Sparse Attention past the indexer's budget (run live against llama.cpp: same answers, about 25 % slower); HiDream O1 (which also reads reference images), Mage-Flow (Turbo, Edit Turbo), Nucleus-Image, LLaDA-Image, GRN, FLUX 3 Image Klein, MOSS-Image, ERNIE-Image and MiniMax-H3-Image draw (the last also edits); step 14's MiniMax H3, Wan 2.2 A14B and LTX 2.5 make videos (H3 and LTX with their soundtracks), with LoRAs and image inputs (H3 also guides and a ControlNet, its references built but broken live; LTX guides); groom each later step before building it
 **Depends on:** 06 (runtimes, TheRock), 07 (launch and supervision), 16 (parameter resolution), 17 and 18 (the chat runtime and its sessions), 41 (text projects)
 
 drift's own runner replaces sd-cpp and llama.cpp for one machine: Strix Halo
@@ -2051,6 +2051,52 @@ on the old tool.
       - **Backend.** References go to it at their own size
         (`ReferenceImages`): it bounds them itself, in sd-cpp too.
       - **Left.** A launch from drift; MiniMax's prompt expander.
+    - **Done 2027-01-01: ERNIE-Image** (Turbo and full), txt2img, img2img with
+      a mask, CFG, LoRAs (`models/ErnieImage`, `diffusion/ErnieImagePipeline`);
+      the FLUX.2 VAE (`FluxVae`) as it is, Ministral 3 3B through `Mistral`.
+      sd-cpp runs it too, so the architecture lists both engines.
+      - **Reference.** diffusers' `ErnieImageTransformer2DModel` and
+        `ErnieImagePipeline`. Its prompt enhancer (a second Ministral) is not
+        run.
+      - **Model.** 8B, 4096 wide, 32 heads of 128, 36 single-stream blocks over
+        [image ; text], no biases: a weighted RMS norm modulated, q, k and v
+        with RMS-normed heads, attention, a gated residual; the same for the
+        MLP, a GeGLU (exact GELU). One modulation for all the blocks. The
+        timestep and its sinusoid (sines first) in BF16, as the pipeline holds
+        them.
+      - **Positions.** Three RoPE axes (theta 256, 32/48/48 values), the image
+        `(L, y, x)` for `L` text tokens, the text `(l, 0, 0)`. The reference
+        repeats each angle twice in a row but pairs value `m` with `m + 64`, so
+        a pair's two values turn by different angles: no rotation, and its own
+        operation (`Ops.ropeValues`, `rope_values_f32`).
+      - **Text.** The prompt after `<s>`, no template; the residual stream
+        before Ministral's last layer. Ministral 3 turns under YaRN
+        (`DenseConfig.yarn`), at short lengths too: sd-cpp and ComfyUI leave it
+        out. ComfyUI's single file is read without a `config.json`, its
+        tokenizer from the `tekken_model` tensor it carries
+        (`TekkenTokenizer`); a GGUF's from its vocabulary.
+      - **Sampling.** Euler on `linspace(1, 0, steps + 1)` shifted by 4
+        (`--flow-shift` replaces it).
+      - **Precision.** The products run in BF16 (`Ops.wideProducts`);
+        `--attn-scale`, sd-cpp's cure for this model's overflow, is dropped.
+      - **Checks.** `fixtures/tiny_ernie_image.py` (diffusers, transformers): a
+        velocity, the same with a LoRA, and Ministral's hidden state under YaRN
+        (0.018 % on `Cpu`, 0.022 % on `Hip`). The weights are a formula of their
+        names (`GeneratedWeights`) and the outputs text: nothing in Git LFS.
+        Tekken from both files against Baidu's `tokenizer.json`: 1834/1834
+        texts.
+      - **Live.** Turbo UD-Q4_K_M, 8 steps, 1024²: 35 s, 3.7 to 4.1 s a step,
+        with Ministral's GGUF; ComfyUI's BF16 Ministral at 768²; img2img at
+        strength 0.6 with CFG 2.
+      - **fp8 throughout.** A Civitai checkpoint stores its biases and norms in
+        fp8 E4M3 too: `HybridWeights.hostBytes` gave the file's bytes for a
+        tensor announced in BF16, and the load failed. It now gives them in
+        BF16, for every model that reads through it; a tiny fp8 transformer
+        checks it. Live: 8 steps at 768² in 18 s, about 2 s a step.
+      - **`pixtral` GGUFs.** llama.cpp's converter names some Ministral 3
+        files' pre-tokenizer `pixtral`, which is `tekken`, and may leave out
+        `add_bos_token` and `bos_token_id`: the text then begins with `<s>`.
+      - **Left.** The full checkpoint, a published LoRA and a launch from drift.
     - **Done 2026-10-22: MOSS-Image** (SFT and Base), txt2img, img2img with
       a mask, LoRAs (`models/MossImage`, `diffusion/MossImagePipeline`); the
       FLUX.2 VAE (`FluxVae`) and Qwen3.5-9B (`Qwen35.lastHiddenState`) as

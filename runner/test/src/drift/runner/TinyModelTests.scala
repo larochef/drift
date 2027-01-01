@@ -642,6 +642,32 @@ object TinyModelTests extends TestSuite {
       println(f"  worst level difference: $error%.2e")
       assert(counts && error < 1e-6)
     }
+    test("ERNIE-Image's transformer, with a LoRA, then without") {
+      val ops = new CpuOps
+      try {
+        val (plain, lora, back) = TinyErnieImageCase.velocityErrors(ops)
+        println(
+          f"  worst velocity error: ${plain * 100}%.4f%%, with the LoRA ${lora * 100}%.4f%% of the largest"
+        )
+        assert(plain < 2e-3 && lora < 2e-3 && back < 2e-3)
+      } finally ops.close()
+    }
+    test("ERNIE-Image's transformer, every tensor in fp8") {
+      val ops = new CpuOps
+      try {
+        val error = TinyErnieImageCase.fp8Error(ops)
+        println(f"  worst velocity error: ${error * 100}%.4f%% of the largest")
+        assert(error < 2e-3)
+      } finally ops.close()
+    }
+    test("Ministral 3 as a text encoder, under YaRN") {
+      val ops = new CpuOps
+      try {
+        val error = TinyErnieImageCase.encoderError(ops)
+        println(f"  worst hidden error: ${error * 100}%.4f%% of the largest")
+        assert(error < 2e-3)
+      } finally ops.close()
+    }
     test("FLUX.2's transformer, with a reference image") {
       val ops = new CpuOps
       try {
